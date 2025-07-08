@@ -1,0 +1,7 @@
+ffmpeg_python
+librosa
+nemo_toolkit
+numpy
+onnxruntime
+soundfile
+torch
