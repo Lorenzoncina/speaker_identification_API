@@ -131,7 +131,7 @@ class _Identification_Service:
 
 
 
-def Identification_Service(embedding_model, device):
+def Identification_Service(embedding_model, device, chroma_collection):
     """
     Factory methods for the singleton DS
     """
@@ -139,7 +139,7 @@ def Identification_Service(embedding_model, device):
         _Identification_Service._instance = _Identification_Service()
         _Identification_Service._embedding_model = embedding_model
         _Identification_Service._device = device
-        _Identification_Service._chroma_client = PersistentClient(path="./fastapi/enrollment_data/chroma")
+        _Identification_Service._chroma_client = PersistentClient(path=chroma_collection)
         #_Diarization_Service._chroma_client = Client() #this is a non persistent Chroma client test
         _Identification_Service._collection = _Identification_Service._chroma_client.get_or_create_collection(name="speaker_embeddings")
     return _Identification_Service._instance
@@ -155,16 +155,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Script interface for testing the Diarization Service')
     parser.add_argument('--embedding_model', help='Nvidia Model used to compute Speaker Embedding', default='titanet_large')
     parser.add_argument('--device', help='Device used for processing: cuda or cpu', default="cpu")
+    parser.add_argument('--chroma_collection', help='path to Chroma Collection data folder', default="fastapi/enrollment_data/chroma")
     
     args = parser.parse_args()
     embedding_model = args.embedding_model
     device = args.device
+    chroma_collection = args.chroma_collection
 
     #load the titanet Embedding Model
     model = EncDecSpeakerLabelModel.from_pretrained(model_name=embedding_model)
     model.freeze()
 
-    service = Identification_Service(model, device)
+    service = Identification_Service(model, device, chroma_collection)
     wavlist=['/home/lconcina/Music/test_audio.mp3']
     embeddings = service.compute_embeddings(wavlist)
     print(embeddings)

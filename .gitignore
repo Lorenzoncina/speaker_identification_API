@@ -1,5 +1,6 @@
 venv/
 fastapi/enrollment_data/
+fastapi/__pycache__/
 fastapi/inspect_collection.py
 fastapi/prepare_librispeech_data.py
 fastapi/test_librispeech_data.py
