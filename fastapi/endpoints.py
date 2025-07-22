@@ -119,6 +119,40 @@ async def list_collections():
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
+@app.get("/speaker-ID/users")
+async def list_users():
+    """
+    List all unique user IDs in the current collection.
+    """
+    try:
+        results = service._collection.get(include=["metadatas"])
+        user_ids = set(meta["user_id"] for meta in results["metadatas"])
+        return {"users": list(user_ids)}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+@app.delete("/speaker-ID/user/delete")
+async def delete_user_embeddings(request: Request):
+    """
+    Delete all embeddings associated with a specific user ID.
+    """
+    try:
+        body = await request.json()
+        userid = body.get("user_id")
+        if not userid:
+            return JSONResponse(status_code=400, content={"error": "Missing 'name' in request body."})
+        
+        ids_to_delete = []
+        results = service._collection.get(include=["metadatas"])
+        for idx, meta in enumerate(results["metadatas"]):
+            if meta["user_id"] == userid:
+                ids_to_delete.append(results["ids"][idx])
+        service._collection.delete(ids=ids_to_delete)
+        return {"status": "success", "deleted_embeddings": len(ids_to_delete)}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 #Enroll users into the Chroma Collection
 @app.post("/speaker-ID/enroll")
 async def enroll_users_json(request: Request):

@@ -103,12 +103,14 @@ def evaluate_accuracy(service, test_split, top_k=1):
 if __name__ == "__main__": 
     #define the script interface 
     parser = argparse.ArgumentParser(description='Script interface for text matching client')
-    parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=['check_connection', 'enroll', 'identify', 'create_collection', 'delete_collection', 'switch_collection', 'current_collection', 'list_collections'])
+    parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=['check_connection', 'enroll', 'identify', 'create_collection', 'delete_collection', 'switch_collection', 'current_collection', 'list_collections', 'list_users', 'delete_user_embeddings'])
     parser.add_argument('--collection_name', help='Name of the collection to create or switch to if already existing', required=False )
+    parser.add_argument('--userid', help='', required=False )
 
     args = parser.parse_args()
     task = args.task
     collection_name = args.collection_name
+    user_id = args.userid
 
     try:
         if task == "check_connection":
@@ -261,6 +263,31 @@ if __name__ == "__main__":
                 print("Failed to list collections.")
                 print("Status code:", response.status_code)
                 print("Response:", response.text)
+
+        elif task == "list_users":
+            print("List all enrolled users to the active collection:")
+            response = requests.get(f"{BASE_URL}/speaker-ID/users")
+            if response.status_code == 200:
+                users = response.json().get("users", [])
+                print("Enrolled users:", users)
+            else:
+                print("Failed to list users.")
+                print("Status code:", response.status_code)
+                print("Response:", response.text)
+        
+        elif task == "delete_user_embeddings":
+            print("Delete all embeddings for a specific user.")
+            if not user_id:
+                raise ValueError("User ID must be provided for deletion.")
+            response = requests.delete(
+                f"{BASE_URL}/speaker-ID/user/delete",  
+                json={"user_id": user_id}               
+            )
+            print("Status code:", response.status_code)
+            try:
+                print("Response:", response.json())
+            except Exception:
+                print("Non-JSON response:", response.text)
 
     except ValueError as e:
         print(e)
