@@ -27,7 +27,7 @@ app = FastAPI()
 
 # Load the model and initialize the service singleton
 MODEL_NAME = "titanet_large"
-CHROMA_COLLECTION = "./fastapi/enrollment_data/chroma"
+CHROMA_COLLECTION = "./fastapi/enrolled_data/chroma"
 DEVICE = "cuda"
 
 try:
@@ -60,8 +60,9 @@ async def enroll_users_json(request: Request):
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
 
     try:
+        #input json coming from the
         user_audio_map_json = await request.json()
-
+        #set passed to the diarization service
         user_audio_path_map = {}
 
         with tempfile.TemporaryDirectory() as tmpdir:

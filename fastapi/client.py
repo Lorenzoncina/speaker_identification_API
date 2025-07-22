@@ -47,12 +47,10 @@ def split_data(user_audio_map, train_ratio=0.8):
         test_split[user_id] = files[split_idx:]
     return train_split, test_split
 
-
 def encode_file_to_base64(path):
     with open(path, "rb") as f:
         return base64.b64encode(f.read()).decode()
     
-
 def load_test_split(path):
     with open(path, "r") as f:
         return json.load(f)
@@ -105,7 +103,7 @@ def evaluate_accuracy(service, test_split, top_k=1):
 if __name__ == "__main__": 
     #define the script interface 
     parser = argparse.ArgumentParser(description='Script interface for text matching client')
-    parser.add_argument('--task', help='Task to be performed by the server: ')
+    parser.add_argument('--task', help='Task to be performed by the server: check_connection, enroll, identify', required=True, choices=['check_connection', 'enroll', 'identify'])
 
     args = parser.parse_args()
     task = args.task

@@ -155,7 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Script interface for testing the Diarization Service')
     parser.add_argument('--embedding_model', help='Nvidia Model used to compute Speaker Embedding', default='titanet_large')
     parser.add_argument('--device', help='Device used for processing: cuda or cpu', default="cpu")
-    parser.add_argument('--chroma_collection', help='path to Chroma Collection data folder', default="fastapi/enrollment_data/chroma")
+    parser.add_argument('--chroma_collection', help='path to Chroma Collection data folder', default="fastapi/enrolled_data/chroma")
     
     args = parser.parse_args()
     embedding_model = args.embedding_model
