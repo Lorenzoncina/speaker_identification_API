@@ -27,13 +27,14 @@ app = FastAPI()
 
 # Load the model and initialize the service singleton
 MODEL_NAME = "titanet_large"
-CHROMA_COLLECTION = "./fastapi/enrolled_data/chroma"
+CHROMA_CLIENT = "./fastapi/enrolled_data/chroma"
+COLLECTION_NAME = "speaker_embeddings" #default collection name for the first one created
 DEVICE = "cuda"
 
 try:
     model = EncDecSpeakerLabelModel.from_pretrained(model_name=MODEL_NAME)
     model.freeze()
-    service = Identification_Service(model, DEVICE, CHROMA_COLLECTION)
+    service = Identification_Service(model, DEVICE, CHROMA_CLIENT, COLLECTION_NAME)
 except:
     print("An error occurred while loading the model or instantiating the Identification Service. Please check the model name and ensure it is available.")
 
@@ -41,6 +42,82 @@ except:
 @app.get("/speaker-ID/")
 def read_root():
     return {"message": "Speaker Diarization Service is up and running"}
+
+@app.post("/speaker-ID/collection/create")
+async def create_collection(request: Request):
+    """
+    Create a new Chroma collection.
+    Expected payload:
+    {
+        "name": "collection_name"
+    }
+    """
+    try:
+        body = await request.json()
+        name = body.get("name")
+        if not name:
+            return JSONResponse(status_code=400, content={"error": "Missing 'name' in request body."})
+        service._chroma_client.get_or_create_collection(name=name)
+        return {"status": "success", "message": f"Collection '{name}' created or already exists."}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+# Delete a Chroma Collection by name
+@app.delete("/speaker-ID/collection/delete")
+async def delete_collection(request: Request):
+    """
+    Delete a collection by name.
+    Expected payload:
+    {
+        "name": "collection_name"
+    }
+    """
+    try:
+        body = await request.json()
+        name = body.get("name")
+        if not name:
+            return JSONResponse(status_code=400, content={"error": "Missing 'name' in request body."})
+        service._chroma_client.delete_collection(name=name)
+        return {"status": "success", "message": f"Collection '{name}' deleted."}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+@app.post("/speaker-ID/collection/switch")
+async def switch_collection(request: Request):
+    """
+    Switch to a different Chroma collection.
+    Expected payload:
+    {
+        "name": "collection_name"
+    }
+    """
+    try:
+        body = await request.json()
+        name = body.get("name")
+        if not name:
+            return JSONResponse(status_code=400, content={"error": "Missing 'name' in request body."})
+        service._collection = service._chroma_client.get_or_create_collection(name=name)
+        return {"status": "success", "message": f"Switched to collection '{name}'."}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+@app.get("/speaker-ID/collection/current")
+def current_collection():
+    """
+    Get the current active Chroma Collection name to check wich one we are using
+    """
+    return {"active_collection": service.get_active_collection_name()}
+
+@app.get("/speaker-ID/collection/list")
+async def list_collections():
+    """
+    List all available Chroma collections.
+    """
+    try:
+        collections = service._chroma_client.list_collections()
+        return {"collections": [col.name for col in collections]}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
 
 #Enroll users into the Chroma Collection
 @app.post("/speaker-ID/enroll")

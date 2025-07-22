@@ -103,10 +103,12 @@ def evaluate_accuracy(service, test_split, top_k=1):
 if __name__ == "__main__": 
     #define the script interface 
     parser = argparse.ArgumentParser(description='Script interface for text matching client')
-    parser.add_argument('--task', help='Task to be performed by the server: check_connection, enroll, identify', required=True, choices=['check_connection', 'enroll', 'identify'])
+    parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=['check_connection', 'enroll', 'identify', 'create_collection', 'delete_collection', 'switch_collection', 'current_collection', 'list_collections'])
+    parser.add_argument('--collection_name', help='Name of the collection to create or switch to if already existing', required=False )
 
     args = parser.parse_args()
     task = args.task
+    collection_name = args.collection_name
 
     try:
         if task == "check_connection":
@@ -195,7 +197,70 @@ if __name__ == "__main__":
                     print("Status code:", response.status_code)
                     print("Response:", response.text)
 
-                
-            
+        elif task == "create_collection":
+            print("Create a new collection in Chroma DB")
+            if not collection_name:
+                raise ValueError("Collection name must be provided for creation.")
+            response = requests.post(
+                f"{BASE_URL}/speaker-ID/collection/create",  
+                json={"name": collection_name}               
+            )
+            print("Status code:", response.status_code)
+            try:
+                print("Response:", response.json())
+            except Exception:
+                print("Non-JSON response:", response.text)
+
+        elif task == "delete_collection":
+            print("Delete a collection in Chroma DB")
+            if not collection_name:
+                raise ValueError("Collection name must be provided for deletion.")
+            response = requests.delete(
+                f"{BASE_URL}/speaker-ID/collection/delete",  
+                json={"name": collection_name}               
+            )
+            print("Status code:", response.status_code)
+            try:
+                print("Response:", response.json())
+            except Exception:
+                print("Non-JSON response:", response.text)
+
+        elif task == "switch_collection":
+            print("Switch to a different collection in Chroma DB")
+            if not collection_name:
+                raise ValueError("Collection name must be provided for switching.")
+            response = requests.post(
+                f"{BASE_URL}/speaker-ID/collection/switch",  
+                json={"name": collection_name}               
+            )
+            print("Status code:", response.status_code)
+            try:
+                print("Response:", response.json())
+            except Exception:
+                print("Non-JSON response:", response.text)
+        
+        elif task == "current_collection":
+            print("Get the current active collection in Chroma DB")
+            response = requests.get(f"{BASE_URL}/speaker-ID/collection/current")
+            if response.status_code == 200:
+                print("Current collection:", response.json())
+            else:
+                print("Failed to get current collection.")
+                print("Status code:", response.status_code)
+                print("Response:", response.text)
+
+        elif task == "list_collections":
+            print("List all available collections:")
+            response = requests.get(
+                f"{BASE_URL}/speaker-ID/collection/list"         
+            )
+            if response.status_code == 200:
+                collections = response.json().get("collections", [])
+                print("Available collections:", collections)
+            else:
+                print("Failed to list collections.")
+                print("Status code:", response.status_code)
+                print("Response:", response.text)
+
     except ValueError as e:
         print(e)
