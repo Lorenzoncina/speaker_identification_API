@@ -55,7 +55,7 @@ class _Identification_Service:
 
     def enroll(self, user_audios_map):
         """
-        This function compute and add the Speaker Embeddings of one or multiple users to the DB
+        This function compute and add the Speaker Embeddings of one or multiple users to the active Chroma Collection.
         
         Parameters:
         ----------
