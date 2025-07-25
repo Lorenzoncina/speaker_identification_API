@@ -10,15 +10,14 @@ Usage:
 Author: Lorenzo Concina
 Date: 21/07/2025
 """
-
-from fastapi import FastAPI, UploadFile, File, Form, Request
-from fastapi.responses import JSONResponse
-from typing import List, Dict
 import os
 import uuid
 import shutil
-import tempfile
 import base64
+import tempfile
+from typing import List, Dict
+from fastapi import FastAPI, UploadFile, File, Form, Request
+from fastapi.responses import JSONResponse
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from identification_service import Identification_Service
@@ -26,17 +25,27 @@ from identification_service import Identification_Service
 app = FastAPI()
 
 # Load the model and initialize the service singleton
-MODEL_NAME = "titanet_large"
+MODEL_DIR = "./embedding_model" 
+MODEL_NAME = "titanet_large" 
 CHROMA_CLIENT = "./fastapi/enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings" #default collection name for the first one created
 DEVICE = "cuda"
 
+#Download or load the embedding model
 try:
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    model_path = os.path.join(MODEL_DIR, MODEL_NAME + ".nemo")
+    model = EncDecSpeakerLabelModel.restore_from(model_path, map_location=DEVICE)
+except FileNotFoundError:
+    print(f"Model file not found at {model_path}. Downloading from NGC...")
     model = EncDecSpeakerLabelModel.from_pretrained(model_name=MODEL_NAME)
-    model.freeze()
+    model.save_to(model_path)
+
+#instantiate the Identification Service
+try:
     service = Identification_Service(model, DEVICE, CHROMA_CLIENT, COLLECTION_NAME)
 except:
-    print("An error occurred while loading the model or instantiating the Identification Service. Please check the model name and ensure it is available.")
+    print("An error occurred while instantiating the Identification Service")
 
 #Test connection endpoint
 @app.get("/speaker-ID/")
@@ -104,7 +113,7 @@ async def switch_collection(request: Request):
 @app.get("/speaker-ID/collection/current")
 def current_collection():
     """
-    Get the current active Chroma Collection name to check wich one we are using
+    Get the current active Chroma Collection name to check wich one is currently being used.
     """
     return {"active_collection": service.get_active_collection_name()}
 
