@@ -26,11 +26,16 @@ datasets==4.0.0
 decorator==5.2.1
 dill==0.3.8
 distro==1.9.0
+dnspython==2.7.0
 docopt==0.6.2
 durationpy==0.10
 editdistance==0.8.1
 einops==0.8.1
+email_validator==2.2.0
 executing==2.2.0
+fastapi==0.116.1
+fastapi-cli==0.0.8
+fastapi-cloud-cli==0.1.4
 ffmpeg-python==0.2.0
 filelock==3.18.0
 flatbuffers==25.2.10
@@ -41,6 +46,7 @@ future==1.0.0
 google-auth==2.40.3
 googleapis-common-protos==1.70.0
 grpcio==1.73.1
+gunicorn==23.0.0
 h11==0.16.0
 hf-xet==1.1.5
 httpcore==1.0.9
@@ -140,6 +146,7 @@ PyPika==0.48.9
 pyproject_hooks==1.2.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.1.1
+python-multipart==0.0.20
 pytorch-lightning==2.5.2
 pytz==2025.2
 PyYAML==6.0.2
@@ -149,6 +156,8 @@ regex==2024.11.6
 requests==2.32.4
 requests-oauthlib==2.0.0
 rich==14.0.0
+rich-toolkit==0.14.8
+rignore==0.6.4
 rpds-py==0.26.0
 rsa==4.9.1
 ruamel.yaml==0.18.14
@@ -157,6 +166,7 @@ safetensors==0.5.3
 scikit-learn==1.7.0
 scipy==1.16.0
 sentencepiece==0.2.0
+sentry-sdk==2.33.0
 setuptools==80.9.0
 shellingham==1.5.4
 six==1.17.0
@@ -165,6 +175,7 @@ sortedcontainers==2.4.0
 soundfile==0.13.1
 soxr==0.5.0.post1
 stack-data==0.6.3
+starlette==0.47.2
 sympy==1.14.0
 tabulate==0.9.0
 tenacity==9.1.2

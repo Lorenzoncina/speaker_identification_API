@@ -23,8 +23,10 @@ import base64
 BASE_URL = "http://localhost:8000/"  
 #hardcoded variables for LibriSpeech test
 LIBRISPEECH_ROOT = "/home/lconcina/datasets/LibriSpeech/test-other"
-TRAIN_SPLIT_FILE = "fastapi/enrollment_data/train_split.json"
-TEST_SPLIT_FILE = "fastapi/enrollment_data/test_split.json"
+TRAIN_SPLIT_FILE = "spk_identification_app/enrollment_data/train_split.json"
+IAMI_ENROLL_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Audio_to_enroll"  # Gideon test dataset
+IAMI_TEST_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Timmy_probes"       # Gideon test dataset
+TEST_SPLIT_FILE = "spk_identification_app/enrollment_data/test_split.json"
 
 def collect_audio_files(root_dir):
     user_audio_map = defaultdict(list)
@@ -36,6 +38,38 @@ def collect_audio_files(root_dir):
                 full_path = os.path.join(dirpath, file)
                 user_audio_map[speaker_id].append(full_path)
     return user_audio_map
+
+def collect_audio_files_IAMI_enroll(root_dir):
+    """
+    This function collects audio files from the IAMI dataset for the enrollement.
+    """
+    user_audio_map = defaultdict(list)
+    train_split = {}
+    for filename in os.listdir(root_dir):
+        if filename.endswith(".wav"):
+            speaker_id = filename.split("_")[0]  # Assuming format like "speaker1_001.wav"
+            full_path = os.path.join(root_dir, filename)
+            user_audio_map[speaker_id].append(full_path)
+    
+    for user_id, files in user_audio_map.items():
+         train_split[user_id] = files[:]
+    return train_split
+
+def collect_audio_files_IAMI_test(root_dir):
+    """
+    This function collects audio files from the IAMI dataset for the test
+    """
+    user_audio_map = defaultdict(list)
+    test_split = {}
+    for filename in os.listdir(root_dir):
+        if filename.endswith(".wav"):
+            speaker_id = filename.split("_")[0]  # Assuming format like "speaker1_001.wav"
+            full_path = os.path.join(root_dir, filename)
+            user_audio_map[speaker_id].append(full_path)
+    
+    for user_id, files in user_audio_map.items():
+         test_split[user_id] = files[:]
+    return test_split
 
 def split_data(user_audio_map, train_ratio=0.8):
     train_split = {}
@@ -123,18 +157,25 @@ if __name__ == "__main__":
                 print("Details:", response.text)
 
         elif task == "enroll":
+                """
                 print("Collecting audio files...")
-                user_audio_map = collect_audio_files(LIBRISPEECH_ROOT)
+                user_audio_map = collect_audio_files(LIBRISPEECH_ROOT) # Librispeech
+                #train_split = collect_audio_files_IAMI_enroll(IAMI_ENROLL_FILES) # Gideon test
 
-                print("Splitting into train/test...")
-                train_split, test_split = split_data(user_audio_map)
+
+                print("Splitting into train/test...")   #for librispeech
+                train_split, test_split = split_data(user_audio_map)   #For Libspeech
+
+                #test_split = collect_audio_files_IAMI_test(IAMI_TEST_FILES)#Gideon test
 
                 # Save splits for later useS
                 with open(TRAIN_SPLIT_FILE, "w") as f:
                     json.dump(train_split, f)
                 with open(TEST_SPLIT_FILE, "w") as f:
                     json.dump(test_split, f)
-
+                """
+                train_split_file = open(TRAIN_SPLIT_FILE, 'r') #for gideon test
+                train_split = json.load(train_split_file) #for gideon test
                 # Prepare JSON for upload (base64 encode)
                 encoded_json = {}
                 for user_id, files in train_split.items():
@@ -163,6 +204,7 @@ if __name__ == "__main__":
                     print("Enrollment failed.")
                     print("Status code:", response.status_code)
                     print("Response:", response.text)
+                
 
         elif task == "identify":
                 print("Loading test split...")

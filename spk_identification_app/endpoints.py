@@ -20,14 +20,15 @@ from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
-from identification_service import Identification_Service
+from spk_identification_app.identification_service import Identification_Service
+
 
 app = FastAPI()
 
 # Load the model and initialize the service singleton
 MODEL_DIR = "./embedding_model" 
 MODEL_NAME = "titanet_large" 
-CHROMA_CLIENT = "./fastapi/enrolled_data/chroma"
+CHROMA_CLIENT = "./spk_identification_app/enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings" #default collection name for the first one created
 DEVICE = "cuda"
 
@@ -40,6 +41,9 @@ except FileNotFoundError:
     print(f"Model file not found at {model_path}. Downloading from NGC...")
     model = EncDecSpeakerLabelModel.from_pretrained(model_name=MODEL_NAME)
     model.save_to(model_path)
+#move the model to the correct device
+model.to(DEVICE)
+model.freeze()
 
 #instantiate the Identification Service
 try:

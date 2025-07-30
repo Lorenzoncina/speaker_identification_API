@@ -1,9 +1,9 @@
 venv/
-fastapi/enrollment_data/
-fastapi/enrolled_data/
-fastapi/__pycache__/
-fastapi/inspect_collection.py
-fastapi/prepare_librispeech_data.py
-fastapi/test_librispeech_data.py
+spk_identification_app/enrollment_data/
+spk_identification_app/enrolled_data/
+spk_identification_app/__pycache__/
+spk_identification_app/inspect_collection.py
+spk_identification_app/prepare_librispeech_data.py
+spk_identification_app/test_librispeech_data.py
 embedding_model/*.nemo
 
