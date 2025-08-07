@@ -1,5 +1,5 @@
 venv/
-spk_identification_app/enrollment_data/
+enrollment_data/
 spk_identification_app/enrolled_data/
 spk_identification_app/__pycache__/
 inspect_collection.py

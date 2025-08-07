@@ -20,7 +20,7 @@ from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
-from spk_identification_app.identification_service import Identification_Service
+from identification_service import Identification_Service
 
 
 app = FastAPI()
@@ -28,7 +28,7 @@ app = FastAPI()
 # Load the model and initialize the service singleton
 MODEL_DIR = "./embedding_model" 
 MODEL_NAME = "titanet_large" 
-CHROMA_CLIENT = "./spk_identification_app/enrolled_data/chroma"
+CHROMA_CLIENT = "./enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings" #default collection name for the first one created
 DEVICE = "cuda"
 

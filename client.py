@@ -20,7 +20,7 @@ import random
 import base64
 
 
-BASE_URL = "http://localhost:8000/"  
+BASE_URL = "http://0.0.0.0:8000"  
 #hardcoded variables for LibriSpeech test
 LIBRISPEECH_ROOT = "/home/lconcina/datasets/LibriSpeech/test-other"
 TRAIN_SPLIT_FILE = "spk_identification_app/enrollment_data/train_split.json"

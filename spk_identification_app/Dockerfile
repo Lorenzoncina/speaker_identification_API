@@ -16,4 +16,4 @@ RUN apt-get update && apt-get install -y ffmpeg libsndfile1 && rm -rf /var/lib/a
     && pip install --no-cache-dir -r requirements.txt
 
 # Start Gunicorn server using an external config file
-CMD ["gunicorn", "--config", "gunicorn_conf.py", "spk_identification_app.endpoints:app"]
+CMD ["gunicorn", "--config", "gunicorn_conf.py", "endpoints:app"]
