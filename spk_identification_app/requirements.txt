@@ -102,7 +102,7 @@ coloredlogs==15.0.1
     # via
     #   -r requirements.in
     #   onnxruntime
-contourpy==1.3.3
+contourpy
     # via
     #   -r requirements.in
     #   matplotlib
@@ -266,7 +266,7 @@ intervaltree==3.1.0
     # via
     #   -r requirements.in
     #   lhotse
-ipython==9.4.0
+ipython==8.12.3
     # via -r requirements.in
 ipython-pygments-lexers==1.1.1
     # via
@@ -375,7 +375,7 @@ multiprocess==0.70.16
     #   datasets
 nemo-toolkit==2.4.0
     # via -r requirements.in
-networkx==3.5
+networkx==3.4.2
     # via
     #   -r requirements.in
     #   torch
@@ -770,7 +770,7 @@ scikit-learn==1.7.1
     #   librosa
     #   nemo-toolkit
     #   pyannote-metrics
-scipy==1.16.1
+scipy>=1.10
     # via
     #   -r requirements.in
     #   librosa

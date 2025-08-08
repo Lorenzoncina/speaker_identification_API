@@ -20,13 +20,13 @@ import random
 import base64
 
 
-BASE_URL = "http://0.0.0.0:8000"  
+BASE_URL = "http://localhost:8000"  
 #hardcoded variables for LibriSpeech test
 LIBRISPEECH_ROOT = "/home/lconcina/datasets/LibriSpeech/test-other"
-TRAIN_SPLIT_FILE = "spk_identification_app/enrollment_data/train_split.json"
+TRAIN_SPLIT_FILE = "enrollment_data/train_split.json"
 IAMI_ENROLL_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Audio_to_enroll"  # Gideon test dataset
 IAMI_TEST_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Timmy_probes"       # Gideon test dataset
-TEST_SPLIT_FILE = "spk_identification_app/enrollment_data/test_split.json"
+TEST_SPLIT_FILE = "enrollment_data/test_split.json"
 
 def collect_audio_files(root_dir):
     user_audio_map = defaultdict(list)
