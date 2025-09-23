@@ -24,8 +24,8 @@ BASE_URL = "http://localhost:8000"
 #hardcoded variables for LibriSpeech test
 LIBRISPEECH_ROOT = "/home/lconcina/datasets/LibriSpeech/test-other"
 TRAIN_SPLIT_FILE = "enrollment_data/train_split.json"
-IAMI_ENROLL_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Audio_to_enroll"  # Gideon test dataset
-IAMI_TEST_FILES = "/home/lconcina/datasets/Voice_recording_three_suspects/Timmy_probes"       # Gideon test dataset
+IAMI_ENROLL_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_to_enroll"  # Gideon test dataset
+IAMI_TEST_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Clean_audio_probe_audios"       # Gideon test dataset
 TEST_SPLIT_FILE = "enrollment_data/test_split.json"
 
 def collect_audio_files(root_dir):
@@ -157,25 +157,26 @@ if __name__ == "__main__":
                 print("Details:", response.text)
 
         elif task == "enroll":
-                """
+                
                 print("Collecting audio files...")
-                user_audio_map = collect_audio_files(LIBRISPEECH_ROOT) # Librispeech
-                #train_split = collect_audio_files_IAMI_enroll(IAMI_ENROLL_FILES) # Gideon test
+                #user_audio_map = collect_audio_files(LIBRISPEECH_ROOT) # Librispeech
+                train_split = collect_audio_files_IAMI_enroll(IAMI_ENROLL_FILES) # Gideon test
 
 
-                print("Splitting into train/test...")   #for librispeech
-                train_split, test_split = split_data(user_audio_map)   #For Libspeech
+                #print("Splitting into train/test...")   #for librispeech
+                #train_split, test_split = split_data(user_audio_map)   #For Libspeech
 
-                #test_split = collect_audio_files_IAMI_test(IAMI_TEST_FILES)#Gideon test
+                test_split = collect_audio_files_IAMI_test(IAMI_TEST_FILES)#Gideon test
 
                 # Save splits for later useS
                 with open(TRAIN_SPLIT_FILE, "w") as f:
                     json.dump(train_split, f)
                 with open(TEST_SPLIT_FILE, "w") as f:
                     json.dump(test_split, f)
-                """
+                
                 train_split_file = open(TRAIN_SPLIT_FILE, 'r') #for gideon test
                 train_split = json.load(train_split_file) #for gideon test
+
                 # Prepare JSON for upload (base64 encode)
                 encoded_json = {}
                 for user_id, files in train_split.items():

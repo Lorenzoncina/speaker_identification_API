@@ -1,5 +1,7 @@
 new_venv/
+utils/
 exported_image/
+enrolled_data/
 enrollment_data/
 spk_identification_app/enrolled_data/
 spk_identification_app/__pycache__/

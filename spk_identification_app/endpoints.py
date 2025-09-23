@@ -15,6 +15,7 @@ import uuid
 import shutil
 import base64
 import tempfile
+import torch
 from typing import List, Dict
 from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
@@ -32,7 +33,11 @@ CHROMA_CLIENT = "./enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings" #default collection name for the first one created
 DEVICE = "cuda"
 
-#Download or load the embedding model
+# Device selection: GPU if available, otherwise CPU. Allow env override.
+DEVICE = os.environ.get("DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {DEVICE}")
+
+# --- Load Model ---
 try:
     os.makedirs(MODEL_DIR, exist_ok=True)
     model_path = os.path.join(MODEL_DIR, MODEL_NAME + ".nemo")
@@ -41,7 +46,7 @@ except FileNotFoundError:
     print(f"Model file not found at {model_path}. Downloading from NGC...")
     model = EncDecSpeakerLabelModel.from_pretrained(model_name=MODEL_NAME)
     model.save_to(model_path)
-#move the model to the correct device
+
 model.to(DEVICE)
 model.freeze()
 
