@@ -21,7 +21,7 @@ from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
-from identification_service import Identification_Service
+from .identification_service import Identification_Service
 
 
 app = FastAPI()
@@ -172,10 +172,11 @@ async def delete_user_embeddings(request: Request):
 
 
 #Enroll users into the Chroma Collection
-@app.post("/speaker-ID/enroll")
-async def enroll_users_json(request: Request):
+@app.post("/speaker-ID/extract_attributes")
+async def extract_attributes_users_json(request: Request):
     """
     Enroll users using a JSON body where audio content is base64-encoded.
+    This also extracts and returns additional audio attributes.
     Example payload:
     {
       "user_123": [
@@ -189,15 +190,14 @@ async def enroll_users_json(request: Request):
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
 
     try:
-        #input json coming from the
         user_audio_map_json = await request.json()
-        #set passed to the diarization service
         user_audio_path_map = {}
+        # This mapping is needed to return original filenames to the client
+        temp_path_to_original_filename = {}
 
         with tempfile.TemporaryDirectory() as tmpdir:
             for user_id, audio_entries in user_audio_map_json.items():
                 user_audio_path_map[user_id] = []
-
                 for entry in audio_entries:
                     filename = entry.get("filename")
                     content_b64 = entry.get("content")
@@ -213,11 +213,29 @@ async def enroll_users_json(request: Request):
                         f.write(audio_bytes)
 
                     user_audio_path_map[user_id].append(temp_path)
+                    temp_path_to_original_filename[temp_path] = filename
 
-            # Enroll users
-            service.enroll(user_audio_path_map)
+            # Enroll users and capture the returned attributes
+            enrollment_results = service.extract_attributes(user_audio_path_map)
 
-        return {"status": "success", "enrolled_users": list(user_audio_path_map.keys())}
+            # Re-map temporary file paths back to original filenames for the response
+            final_attributes = {}
+            for user_id, results_list in enrollment_results.items():
+                final_attributes[user_id] = []
+                for result in results_list:
+                    temp_path = result.get("filepath")
+                    original_filename = temp_path_to_original_filename.get(temp_path, "unknown_file")
+                    final_attributes[user_id].append({
+                        "filename": original_filename,
+                        "attributes": result.get("attributes")
+                    })
+
+            # Return a more detailed success response
+            return {
+                "status": "success",
+                "enrolled_users": list(user_audio_map_json.keys()),
+                "extracted_attributes": final_attributes
+            }
 
     except Exception as e:
         return JSONResponse(

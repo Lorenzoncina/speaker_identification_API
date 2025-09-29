@@ -137,7 +137,7 @@ def evaluate_accuracy(service, test_split, top_k=1):
 if __name__ == "__main__": 
     #define the script interface 
     parser = argparse.ArgumentParser(description='Script interface for text matching client')
-    parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=['check_connection', 'enroll', 'identify', 'create_collection', 'delete_collection', 'switch_collection', 'current_collection', 'list_collections', 'list_users', 'delete_user_embeddings'])
+    parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=['check_connection', 'extract_attributes', 'identify', 'create_collection', 'delete_collection', 'switch_collection', 'current_collection', 'list_collections', 'list_users', 'delete_user_embeddings'])
     parser.add_argument('--collection_name', help='Name of the collection to create or switch to if already existing', required=False )
     parser.add_argument('--userid', help='', required=False )
 
@@ -156,7 +156,7 @@ if __name__ == "__main__":
                 print("Server responded with status code:", response.status_code)
                 print("Details:", response.text)
 
-        elif task == "enroll":
+        elif task == "extract_attributes":
                 
                 print("Collecting audio files...")
                 #user_audio_map = collect_audio_files(LIBRISPEECH_ROOT) # Librispeech
@@ -193,7 +193,7 @@ if __name__ == "__main__":
                 print("Sending data to enrollment endpoint...")
                 headers = {"Content-Type": "application/json"}
                 response = requests.post(
-                    "http://localhost:8000/speaker-ID/enroll",
+                    "http://localhost:8000/speaker-ID/extract_attributes",
                     headers=headers,
                     data=json.dumps(encoded_json)
                 )

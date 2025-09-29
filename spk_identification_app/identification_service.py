@@ -52,35 +52,74 @@ class _Identification_Service:
                 _ , embedding = self._embedding_model.forward(input_signal=sig, input_signal_length=audio_signal_len)  
             embeddings = embedding if i==0 else torch.cat([embeddings, embedding])    
         return embeddings
-
-    def enroll(self, user_audios_map):
+    
+    def extract_audio_attributes(self, audio_path: str) -> Dict[str, str]:
         """
-        This function compute and add the Speaker Embeddings of one or multiple users to the active Chroma Collection.
+        Extracts additional attributes from an audio file.
+        This is a placeholder for future implementation.
+
+        Parameters:
+        ----------
+        audio_path (str): The path to the audio file.
+
+        Returns:
+        -------
+        Dict[str, str]: A dictionary of extracted attributes.
+        """
+        # In the future, this method can be expanded to use other
+        # ML models to determine gender, language, age, etc.
+        return {
+            "gender": "unavailable",
+            "language": "unavailable",
+            "age": "unavailable"
+        }
+
+    def extract_attributes(self, user_audios_map: Dict[str, List[str]]) -> Dict:
+        """
+        This function computes and adds the Speaker Embeddings of one or multiple users
+        to the active Chroma Collection and extracts additional audio attributes.
         
         Parameters:
         ----------
-        user_audios_map (dictionary): dictionary where keys are the userID and values are lists of audio file paths associated to that specific user. 
-        Ex:
-        user_audio_map = {
-            "user_123": ["path/to/audio1.wav", "path/to/audio2.wav"],
-            "user_456": ["path/to/audio3.wav"],
-            "user_789": [],  # possible user with no audio yet
-        } 
-        TODO: Consider creating mini-batches if the client want to enroll lot of users with one call
+        user_audios_map (dictionary): A map where keys are user IDs and values are lists of audio file paths. 
+        
+        Returns:
+        -------
+        Dict: A dictionary containing the extracted attributes for each user and audio file.
         """
+        all_extracted_attributes = {}
+
         for user_id, wavlist in user_audios_map.items():
             if not wavlist:
                 print(f"Skipping user {user_id}: no audio files provided.")
                 continue
 
             try:
-                embeddings = self.compute_embeddings(wavlist)  # (N, D)
-
-                # Prepare batch data
+                embeddings = self.compute_embeddings(wavlist)
                 embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
                 documents = wavlist
-                metadatas = [{"user_id": user_id, "audio_file": wav} for wav in wavlist]
                 ids = [str(uuid.uuid4()) for _ in wavlist]
+
+                # Prepare metadatas and extract attributes
+                metadatas = []
+                user_attributes_list = []
+                for wav_path in wavlist:
+                    # Extract attributes using the new method
+                    attributes = self.extract_audio_attributes(wav_path)
+                    
+                    # Create the metadata for ChromaDB, now including the new attributes
+                    metadata = {
+                        "user_id": user_id,
+                        "audio_file": wav_path,
+                        **attributes  # Merge attributes into metadata
+                    }
+                    metadatas.append(metadata)
+
+                    # Prepare attributes for the return value
+                    user_attributes_list.append({
+                        "filepath": wav_path, # We return the full path to map it in the endpoint
+                        "attributes": attributes
+                    })
 
                 # Add all embeddings for this user in a single batch
                 self._collection.add(
@@ -89,9 +128,13 @@ class _Identification_Service:
                     ids=ids,
                     embeddings=embedding_vectors
                 )
+                
+                all_extracted_attributes[user_id] = user_attributes_list
 
             except Exception as e:
                 print(f"Failed to process audio files for user {user_id}: {e}")
+
+        return all_extracted_attributes
 
 
     def identify(self, audio_files: List[str], top_k: int = 5) -> List[List[str]]:
