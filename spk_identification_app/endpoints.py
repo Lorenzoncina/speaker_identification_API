@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
-from .identification_service import Identification_Service
+from identification_service import Identification_Service
 
 
 # ===================================================================

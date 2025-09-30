@@ -12,11 +12,11 @@ import random
 import base64
 
 BASE_URL = "http://localhost:8000"
+LIBRISPEECH_ROOT = "/home/lconcina/datasets/LibriSpeech/test-other"
 TRAIN_SPLIT_FILE = "enrollment_data/train_split.json"
+IAMI_ENROLL_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_to_enroll"  # Gideon test dataset
+IAMI_TEST_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Clean_audio_probe_audios"       # Gideon test dataset
 TEST_SPLIT_FILE = "enrollment_data/test_split.json"
-# Example dataset paths (update these to your local paths)
-IAMI_ENROLL_FILES = "/path/to/your/enrollment/audio"
-IAMI_TEST_FILES = "/path/to/your/test/audio"
 
 def collect_audio_files_IAMI_enroll(root_dir):
     """
@@ -60,7 +60,7 @@ if __name__ == "__main__":
     # Define the script interface with the updated task list
     parser = argparse.ArgumentParser(description='Client for the Speaker Identification API')
     parser.add_argument('--task', help='Task to be performed by the server.', required=True, choices=[
-        'check_connection', 'enroll', 'identify', 'list_users', 'delete_user_embeddings'
+        'check_connection', 'extract_attributes', 'identify', 'list_users', 'delete_user_embeddings'
     ])
     parser.add_argument('--userid', help='User ID required for deleting a user.', required=False)
 
@@ -76,7 +76,7 @@ if __name__ == "__main__":
             print("Server connection successful.")
             print("Response:", response.json())
 
-        elif task == "enroll":
+        elif task == "extract_attributes":
             print("Collecting audio files for enrollment...")
             train_split = collect_audio_files_IAMI_enroll(IAMI_ENROLL_FILES)
             test_split = collect_audio_files_IAMI_test(IAMI_TEST_FILES)
@@ -101,10 +101,10 @@ if __name__ == "__main__":
                         "content": encode_file_to_base64(path)
                     })
             
-            print("Sending data to the /enroll endpoint...")
+            print("Sending data to the /extract_attributes endpoint...")
             headers = {"Content-Type": "application/json"}
             response = requests.post(
-                f"{BASE_URL}/speaker-ID/enroll", # <-- Updated URL
+                f"{BASE_URL}/speaker-ID/extract_attributes", # <-- Updated URL
                 headers=headers,
                 data=json.dumps(encoded_json)
             )
