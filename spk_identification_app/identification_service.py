@@ -30,12 +30,6 @@ class _Identification_Service:
     _chroma_client = None
     _collection = None
 
-    def get_active_collection_name(self):
-        """
-        Return the name of the active Chroma Collection since this is a singleton service and the endpoints allows to create/delete several collections
-        """
-        return self._collection.name  
-
     def compute_embeddings(self, wavlist):
         """
         This function only compute the Speaker embedding using Titanet on the input audio files corresponding to a certain User.
@@ -189,7 +183,6 @@ def Identification_Service(embedding_model, device, chroma_client, collection_na
         _Identification_Service._embedding_model = embedding_model
         _Identification_Service._device = device
         _Identification_Service._chroma_client = PersistentClient(path=chroma_client)
-        #_Diarization_Service._chroma_client = Client() #this is a non persistent Chroma client test
         _Identification_Service._collection = _Identification_Service._chroma_client.get_or_create_collection(name=collection_name)
     return _Identification_Service._instance
 
