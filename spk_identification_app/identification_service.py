@@ -79,7 +79,7 @@ class _Identification_Service:
             )
 
             # The predicted language token is the first token in the output sequence.
-            language_token_id = predicted_ids[0][0].item() # <-- THE FIX: Use index 0
+            language_token_id = predicted_ids[0][0].item() 
             language = self._language_processor.decode(language_token_id).strip('<|>')
 
         except Exception as e:
@@ -122,14 +122,14 @@ class _Identification_Service:
                 metadatas = []
                 user_attributes_list = []
                 for wav_path in wavlist:
-                    # Extract attributes using the new method
+                    # Extract attributes
                     attributes = self.extract_audio_attributes(wav_path)
                     
-                    # Create the metadata for ChromaDB, now including the new attributes
+                    # Create the metadata for ChromaDB
                     metadata = {
                         "user_id": user_id,
                         "audio_file": wav_path,
-                        **attributes  # Merge attributes into metadata
+                        **attributes  #
                     }
                     metadatas.append(metadata)
 
