@@ -21,7 +21,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
-from identification_service import Identification_Service
+from transformers import WhisperProcessor, WhisperForConditionalGeneration
+from .identification_service import Identification_Service
 
 
 # ===================================================================
@@ -65,34 +66,65 @@ app = FastAPI(
 )
 
 # --- Load the model and initialize the service singleton ---
-MODEL_DIR = "./embedding_model"
-MODEL_NAME = "titanet_large"
-CHROMA_CLIENT = "./enrolled_data/chroma"
+TITANET_MODEL_DIR = "./embedding_model"
+TITANET_MODEL_NAME = "titanet_large"
+WHISPER_MODEL_DIR = "./whisper_model"  # <-- ADDED
+WHISPER_MODEL_NAME = "openai/whisper-tiny"
+CHROMA_CLIENT_PATH = "./enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings" #default collection name
 
 # Device selection: GPU if available, otherwise CPU. Allow env override.
 DEVICE = os.environ.get("DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {DEVICE}")
 
-# --- Load Model ---
+# --- 1. Load Titanet Speaker Embedding Model ---
+print("Loading Speaker Embedding model (Titanet)...")
 try:
-    os.makedirs(MODEL_DIR, exist_ok=True)
-    model_path = os.path.join(MODEL_DIR, MODEL_NAME + ".nemo")
-    model = EncDecSpeakerLabelModel.restore_from(model_path, map_location=DEVICE)
+    os.makedirs(TITANET_MODEL_DIR, exist_ok=True)
+    model_path = os.path.join(TITANET_MODEL_DIR, TITANET_MODEL_NAME + ".nemo")
+    titanet_model = EncDecSpeakerLabelModel.restore_from(model_path, map_location=DEVICE)
 except FileNotFoundError:
-    print(f"Model file not found at {model_path}. Downloading from NGC...")
-    model = EncDecSpeakerLabelModel.from_pretrained(model_name=MODEL_NAME)
-    model.save_to(model_path)
+    print(f"Model file not found at {model_path}. Downloading...")
+    titanet_model = EncDecSpeakerLabelModel.from_pretrained(model_name=TITANET_MODEL_NAME)
+    titanet_model.save_to(model_path)
+titanet_model.to(DEVICE)
+titanet_model.freeze()
+print("Titanet model loaded successfully.")
 
-model.to(DEVICE)
-model.freeze()
-
-# --- Instantiate the Identification Service ---
+# --- 2. Load Whisper Language ID Model ---
+print("Loading Language ID model (Whisper Tiny)...")
 try:
-    service = Identification_Service(model, DEVICE, CHROMA_CLIENT, COLLECTION_NAME)
+    os.makedirs(WHISPER_MODEL_DIR, exist_ok=True)
+    whisper_processor = WhisperProcessor.from_pretrained(WHISPER_MODEL_DIR)
+    whisper_model = WhisperForConditionalGeneration.from_pretrained(WHISPER_MODEL_DIR).to(DEVICE)
+except OSError: # OSError is raised if the directory doesn't contain the model files
+    print(f"Whisper model not found in {WHISPER_MODEL_DIR}. Downloading...")
+    whisper_processor = WhisperProcessor.from_pretrained(WHISPER_MODEL_NAME)
+    whisper_model = WhisperForConditionalGeneration.from_pretrained(WHISPER_MODEL_NAME)
+    
+    # Save the model and processor to the local directory for next time
+    whisper_processor.save_pretrained(WHISPER_MODEL_DIR)
+    whisper_model.save_pretrained(WHISPER_MODEL_DIR)
+    
+    whisper_model.to(DEVICE)
+whisper_model.eval()
+print("Whisper model loaded successfully.")
+
+
+# --- 3. Instantiate the Identification Service ---
+try:
+    service = Identification_Service(
+        embedding_model=titanet_model,
+        language_processor=whisper_processor,
+        language_model=whisper_model,
+        device=DEVICE,
+        chroma_client=CHROMA_CLIENT_PATH,
+        collection_name=COLLECTION_NAME
+    )
 except Exception as e:
     print(f"An error occurred while instantiating the Identification Service: {e}")
     service = None
+
 
 # ===================================================================
 # API Endpoints

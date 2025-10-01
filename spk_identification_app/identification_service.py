@@ -24,9 +24,14 @@ class _Identification_Service:
     This class wrap all functionalitites of the diarization system
     """
 
+    # Service instance and models
     _instance = None
     _embedding_model = None
+    _language_model = None
+    _language_processor = None
     _device = None
+
+    # ChromaDB client and collection
     _chroma_client = None
     _collection = None
 
@@ -49,23 +54,42 @@ class _Identification_Service:
     
     def extract_audio_attributes(self, audio_path: str) -> Dict[str, str]:
         """
-        Extracts additional attributes from an audio file.
-        This is a placeholder for future implementation.
-
-        Parameters:
-        ----------
-        audio_path (str): The path to the audio file.
-
-        Returns:
-        -------
-        Dict[str, str]: A dictionary of extracted attributes.
+        Extracts language from an audio file using Whisper.
+        Gender and age are placeholders for future implementation.
         """
-        # In the future, this method can be expanded to use other
-        # ML models to determine gender, language, age, etc.
+        try:
+            waveform, sr = librosa.load(audio_path, sr=16000, mono=True)
+        except Exception as e:
+            print(f"Failed to load audio file {audio_path}: {e}")
+            return {"gender": "unavailable", "language": "error", "age": "unavailable"}
+
+        # --- Language Identification with Whisper ---
+        try:
+            inputs = self._language_processor(waveform, sampling_rate=16000, return_tensors="pt")
+            input_features = inputs.input_features.to(self._device)
+
+            decoder_input_ids = torch.tensor(
+                [[self._language_model.config.decoder_start_token_id]]
+            ).to(self._device)
+
+            predicted_ids = self._language_model.generate(
+                input_features,
+                decoder_input_ids=decoder_input_ids,
+                max_new_tokens=2 
+            )
+
+            # The predicted language token is the first token in the output sequence.
+            language_token_id = predicted_ids[0][0].item() # <-- THE FIX: Use index 0
+            language = self._language_processor.decode(language_token_id).strip('<|>')
+
+        except Exception as e:
+            print(f"Language identification failed for {audio_path}: {e}")
+            language = "error"
+
         return {
-            "gender": "unavailable",
-            "language": "unavailable",
-            "age": "unavailable"
+            "gender": "unavailable", # Placeholder
+            "language": language,
+            "age": "unavailable"      # Placeholder
         }
 
     def extract_attributes(self, user_audios_map: Dict[str, List[str]]) -> Dict:
@@ -174,16 +198,24 @@ class _Identification_Service:
 
 
 
-def Identification_Service(embedding_model, device, chroma_client, collection_name="speaker_embeddings"):
+def Identification_Service(embedding_model, language_processor, language_model, device, chroma_client, collection_name):
     """
-    Factory methods for the singleton DS
+    Factory method for the singleton service.
+    Accepts pre-loaded AI models and clients.
     """
     if _Identification_Service._instance is None:
         _Identification_Service._instance = _Identification_Service()
-        _Identification_Service._embedding_model = embedding_model
         _Identification_Service._device = device
+
+        # 1. Assign pre-loaded models from endpoints.py
+        _Identification_Service._embedding_model = embedding_model
+        _Identification_Service._language_processor = language_processor
+        _Identification_Service._language_model = language_model
+        
+        # 2. Connect to ChromaDB
         _Identification_Service._chroma_client = PersistentClient(path=chroma_client)
         _Identification_Service._collection = _Identification_Service._chroma_client.get_or_create_collection(name=collection_name)
+        
     return _Identification_Service._instance
 
 

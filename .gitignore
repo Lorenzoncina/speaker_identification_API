@@ -9,4 +9,5 @@ inspect_collection.py
 prepare_librispeech_data.py
 test_librispeech_data.py
 embedding_model/*.nemo
+whisper_model/
 
