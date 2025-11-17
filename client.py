@@ -1,7 +1,7 @@
 """
 Script Name: client.py
 Description: Test script for the Speaker Identification API.
-Date: 30/09/2025
+Date: 30/09/2025 (Updated: 17/11/2025)
 """
 import os
 import json
@@ -101,10 +101,10 @@ if __name__ == "__main__":
                         "content": encode_file_to_base64(path)
                     })
             
-            print("Sending data to the /extract_attributes endpoint...")
+            print("Sending data to the /extract_attributes endpoint (enrollment)...")
             headers = {"Content-Type": "application/json"}
             response = requests.post(
-                f"{BASE_URL}/speaker-ID/extract_attributes", # <-- Updated URL
+                f"{BASE_URL}/speaker-ID/extract_attributes", # This URL is correct
                 headers=headers,
                 data=json.dumps(encoded_json)
             )
@@ -131,34 +131,70 @@ if __name__ == "__main__":
                             print(f"    - {key.capitalize()}: {value}")
                     print("-" * 28)
 
+        # --- MODIFIED 'identify' TASK ---
         elif task == "identify":
             print("Loading test split for identification...")
             try:
                 test_split = load_test_split(TEST_SPLIT_FILE)
             except FileNotFoundError:
-                print(f"Test split file not found at {TEST_SPLIT_FILE}. Please run the 'enroll' task first to create it.")
+                print(f"Test split file not found at {TEST_SPLIT_FILE}. Please run the 'extract_attributes' task first to create it.")
                 exit()
 
-            encoded_query_json = {"query_files": []}
+            # 1. Prepare payload for /extract_query_attributes
+            audio_files_payload = {"audio_files": []}
             for user, files in test_split.items():
                 for path in files:
-                    encoded_query_json["query_files"].append({
+                    audio_files_payload["audio_files"].append({
                         "filename": os.path.basename(path),
                         "content": encode_file_to_base64(path)
                     })
             
-            print("Sending data to the /identify endpoint...")
+            if not audio_files_payload["audio_files"]:
+                print("No test files found to identify.")
+                exit()
+
+            print(f"Sending {len(audio_files_payload['audio_files'])} files to /extract_query_attributes to get embeddings...")
             headers = {"Content-Type": "application/json"}
+            response = requests.post(
+                f"{BASE_URL}/speaker-ID/extract_query_attributes",
+                headers=headers,
+                data=json.dumps(audio_files_payload)
+            )
+            response.raise_for_status()
+            
+            query_data = response.json()
+            results = query_data.get("results", [])
+            
+            if not results:
+                print("API returned no query attributes or embeddings.")
+                exit()
+
+            # 2. Extract embeddings and filenames from the response
+            query_embeddings = [res['embedding'] for res in results]
+            filenames_in_order = [res['filename'] for res in results]
+            print(f"Successfully extracted {len(query_embeddings)} query embeddings.")
+
+            # 3. Prepare payload for /identify
+            identify_payload = {
+                "query_embeddings": query_embeddings,
+                "top_k": 5 
+            }
+
+            # 4. Call the /identify endpoint
+            print("Sending embeddings to the /identify endpoint...")
             response = requests.post(
                 f"{BASE_URL}/speaker-ID/identify",
                 headers=headers,
-                data=json.dumps(encoded_query_json)
+                data=json.dumps(identify_payload)
             )
             response.raise_for_status()
             
             print("Identification successful. Results:")
-            results = response.json()
-            for filename, matches in results.items():
+            identify_results = response.json()
+            match_lists = identify_results.get("matches", [])
+            
+            # 5. Map the results back to the original filenames
+            for filename, matches in zip(filenames_in_order, match_lists):
                 print(f"   {filename} → {matches}")
 
         elif task == "list_users":

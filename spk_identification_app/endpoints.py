@@ -18,7 +18,7 @@ import torch
 from typing import List, Dict
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
@@ -29,9 +29,7 @@ from .identification_service import Identification_Service #for local test with 
 # Pydantic Models for API Request/Response Validation & Documentation
 # ===================================================================
 
-class UserIdPayload(BaseModel):
-    """Payload for endpoints that operate on a user by ID."""
-    user_id: str
+# --- Common Models ---
 
 class AudioContent(BaseModel):
     """Defines the structure for a single audio file payload."""
@@ -49,11 +47,51 @@ class FileAttributes(BaseModel):
     filename: str
     attributes: AttributeDetails
 
+# --- /extract_attributes Models (Enrollment) ---
+
+# This model is for the response of the enrollment endpoint
 class ExtractionResponse(BaseModel):
-    """Defines the structure of the successful response from the attribute extraction endpoint."""
+    """Defines the structure of the successful response from the /extract_attributes endpoint."""
     status: str
     enrolled_users: List[str]
+    # Provides feedback on what was processed for each user
     extracted_attributes: Dict[str, List[FileAttributes]]
+
+# --- /extract_query_attributes Models ---
+
+class QueryAudioPayload(BaseModel):
+    """Payload for the /extract_query_attributes endpoint."""
+    audio_files: List[AudioContent] = Field(..., example=[{"filename": "query.wav", "content": "base64str..."}])
+
+class QueryAttributes(BaseModel):
+    """Holds the computed attributes and embedding for a single query file."""
+    filename: str
+    attributes: AttributeDetails
+    embedding: List[float] # The computed embedding vector
+
+class QueryAttributesResponse(BaseModel):
+    """Defines the structure of the response from /extract_query_attributes."""
+    status: str
+    results: List[QueryAttributes]
+
+# --- /identify Models ---
+
+class IdentifyPayload(BaseModel):
+    """Payload for the /identify endpoint. Takes pre-computed embeddings."""
+    query_embeddings: List[List[float]] = Field(..., example=[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+    top_k: int = Field(default=5, ge=1)
+
+class IdentifyResponse(BaseModel):
+    """Response from the /identify endpoint."""
+    status: str
+    matches: List[List[str]] # A list of match-lists, one for each input embedding
+
+
+# --- User Management Models ---
+
+class UserIdPayload(BaseModel):
+    """Payload for endpoints that operate on a user by ID."""
+    user_id: str
 
 # ===================================================================
 # FastAPI Application Setup
@@ -163,8 +201,7 @@ async def delete_user_embeddings(payload: UserIdPayload):
 @app.post("/speaker-ID/extract_attributes", response_model=ExtractionResponse, tags=["Core Functionality"])
 async def extract_attributes_users_json(payload: Dict[str, List[AudioContent]]):
     """
-    Extracts speaker attributes (e.g., gender, language) from audio files.
-    This endpoint does NOT enroll the speakers or store any embeddings.
+    Extracts speaker attributes (e.g., gender, language) from audio files and save the speaker embedding in the chroma collection
     """
     if service is None:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
@@ -203,33 +240,68 @@ async def extract_attributes_users_json(payload: Dict[str, List[AudioContent]]):
         return JSONResponse(status_code=500, content={"error": f"Attribute extraction failed: {str(e)}"})
 
 
-@app.post("/speaker-ID/identify", response_model=Dict[str, List[str]], tags=["Core Functionality"])
-async def identify_speakers(payload: Dict[str, List[AudioContent]]):
+@app.post("/speaker-ID/extract_query_attributes", response_model=QueryAttributesResponse, tags=["Core Functionality"])
+async def extract_query_attributes(payload: QueryAudioPayload):
     """
-    Identify speakers from one or more audio files against the enrolled user database.
+    Computes speaker embeddings and attributes for one or more *query* audio files.
+    *** DOES NOT save to the Chroma collection. ***
+    Returns the computed embeddings and attributes to the client.
     """
     if service is None:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
+
     try:
         audio_file_paths = []
-        audio_filenames = []
+        original_filenames = []
+        
         with tempfile.TemporaryDirectory() as tmpdir:
-            # The user_id in the payload is just a placeholder to structure the request
-            for _, audio_list in payload.items():
-                for entry in audio_list:
-                    audio_bytes = base64.b64decode(entry.content)
-                    temp_path = os.path.join(tmpdir, f"{uuid.uuid4()}_{entry.filename}")
-                    with open(temp_path, "wb") as f:
-                        f.write(audio_bytes)
-                    audio_file_paths.append(temp_path)
-                    audio_filenames.append(entry.filename)
+            for entry in payload.audio_files:
+                audio_bytes = base64.b64decode(entry.content)
+                temp_path = os.path.join(tmpdir, f"{uuid.uuid4()}_{entry.filename}")
+                with open(temp_path, "wb") as f:
+                    f.write(audio_bytes)
+                audio_file_paths.append(temp_path)
+                original_filenames.append(entry.filename)
             
-            top_k = 5
-            match_lists = service.identify(audio_file_paths, top_k=top_k)
-            
-            response = {
-                filename: matches for filename, matches in zip(audio_filenames, match_lists)
+            # Call the new service method
+            extraction_results = service.compute_query_attributes(audio_file_paths)
+
+            # Combine results with original filenames
+            final_results = []
+            for i, result in enumerate(extraction_results):
+                final_results.append({
+                    "filename": original_filenames[i],
+                    "attributes": result.get("attributes"),
+                    "embedding": result.get("embedding")
+                })
+
+            return {
+                "status": "success",
+                "results": final_results
             }
-            return response
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"Query attribute extraction failed: {str(e)}"})
+
+
+@app.post("/speaker-ID/identify", response_model=IdentifyResponse, tags=["Core Functionality"])
+async def identify_speakers_by_embedding(payload: IdentifyPayload):
+    """
+    Identify speakers by comparing pre-computed query embeddings
+    against the enrolled user database.
+    """
+    if service is None:
+        return JSONResponse(status_code=500, content={"error": "Service not initialized."})
+    
+    try:
+        # Call the new service method that only takes embeddings
+        match_lists = service.identify_by_embedding(
+            query_embeddings=payload.query_embeddings,
+            top_k=payload.top_k
+        )
+        
+        return {
+            "status": "success",
+            "matches": match_lists
+        }
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"Identification failed: {str(e)}"})

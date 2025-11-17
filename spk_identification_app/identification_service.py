@@ -155,45 +155,85 @@ class _Identification_Service:
         return all_extracted_attributes
 
 
-    def identify(self, audio_files: List[str], top_k: int = 5) -> List[List[str]]:
+    def compute_query_attributes(self, audio_files: List[str]) -> List[Dict[str, any]]:
         """
-        Computes embeddings for a list of input audio files and queries the Chroma DB
-        to find the top-k closest user embeddings for each.
+        Computes embeddings and extracts attributes for a list of query audio files.
+        The computed embeddings are not saved in the chroma collection.
+        
+        Parameters:
+        ----------
+        audio_files (List[str]): List of audio file paths to process
+
+        Returns:
+        -------
+        List[Dict[str, Any]]: A list of dictionaries, one for each file, containing:
+                               - "embedding": The computed embedding vector (List[float])
+                               - "attributes": The extracted audio attributes (Dict)
+        """
+        results = []
+        if not audio_files:
+            return results
+
+        try:
+            # Compute embeddings in a batch
+            embeddings = self.compute_embeddings(audio_files)
+            embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
+
+            # Extract attributes for each file
+            for i, wav_path in enumerate(audio_files):
+                attributes = self.extract_audio_attributes(wav_path)
+                results.append({
+                    "embedding": embedding_vectors[i],
+                    "attributes": attributes
+                })
+            
+            return results
+
+        except Exception as e:
+            print(f"Failed to compute query attributes for batch: {e}")
+            return []
+
+
+    def identify_by_embedding(self, query_embeddings: List[List[float]], top_k: int = 5) -> List[List[str]]:
+        """
+        Queries the Chroma DB to find the top-k closest user embeddings
+        for a given list of *pre-computed* query embeddings.
 
         Parameters:
         ----------
-        audio_files (List[str]): List of audio file paths to identify
+        query_embeddings (List[List[float]]): List of embedding vectors to query with
         top_k (int): Number of top matches to return for each input file
 
         Returns:
         -------
         List[List[str]]: A list where each sublist contains the user IDs corresponding
-                        to the top-k closest matches for a given input audio file
+                        to the top-k closest matches for a given input embedding
         """
+        if not query_embeddings:
+            return []
+            
         try:
-            # Compute embeddings in batch using existing method
-            embeddings = self.compute_embeddings(audio_files)  # shape: (N, D)
-
-            # Convert to list of vectors
-            embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
-
             # Query Chroma collection
             results = self._collection.query(
-                query_embeddings=embedding_vectors,
+                query_embeddings=query_embeddings,
                 n_results=top_k
             )
 
             # Extract user IDs from metadata
             matches = []
-            for metadata_list in results["metadatas"]:
-                user_ids = [meta["user_id"] for meta in metadata_list]
-                matches.append(user_ids)
+            if "metadatas" in results and results["metadatas"]:
+                for metadata_list in results["metadatas"]:
+                    user_ids = [meta["user_id"] for meta in metadata_list]
+                    matches.append(user_ids)
+            else:
+                # Handle case where no matches are found
+                return [[] for _ in query_embeddings]
 
             return matches
 
         except Exception as e:
-            print(f"Identification failed for audio batch: {e}")
-            return [[] for _ in audio_files]
+            print(f"Identification by embedding failed: {e}")
+            return [[] for _ in query_embeddings]
 
 
 
