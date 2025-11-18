@@ -231,11 +231,11 @@ async def extract_attributes_users_json(payload: Dict[str, List[AudioContent]]):
                         "filename": original_filename,
                         "attributes": result.get("attributes")
                     })
-            return {
-                "status": "success",
-                "enrolled_users": list(payload.keys()),
-                "extracted_attributes": final_attributes
-            }
+            return ExtractionResponse(
+                status="success",
+                enrolled_users=list(payload.keys()),
+                extracted_attributes=final_attributes
+            )
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"Attribute extraction failed: {str(e)}"})
 
@@ -275,10 +275,10 @@ async def extract_query_attributes(payload: QueryAudioPayload):
                     "embedding": result.get("embedding")
                 })
 
-            return {
-                "status": "success",
-                "results": final_results
-            }
+            return QueryAttributesResponse(
+                status="success",
+                results=final_results
+            )
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"Query attribute extraction failed: {str(e)}"})
 
@@ -299,9 +299,9 @@ async def identify_speakers_by_embedding(payload: IdentifyPayload):
             top_k=payload.top_k
         )
         
-        return {
-            "status": "success",
-            "matches": match_lists
-        }
+        return IdentifyResponse(
+            status="success",
+            matches=match_lists
+        )
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"Identification failed: {str(e)}"})
