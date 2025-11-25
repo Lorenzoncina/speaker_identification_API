@@ -13,7 +13,7 @@ Date: 08/07/2025
 import uuid
 import torch
 import librosa
-from typing import Dict, List
+from typing import Dict, List, Any, Optional
 from chromadb import Client, PersistentClient
 from chromadb.config import Settings
 from chromadb.utils.embedding_functions import EmbeddingFunction
@@ -92,58 +92,61 @@ class _Identification_Service:
             "age": "unavailable"      # Placeholder
         }
 
+
     def extract_attributes(self, user_audios_map: Dict[str, List[str]]) -> Dict:
         """
-        This function computes and adds the Speaker Embeddings of one or multiple users
-        to the active Chroma Collection and extracts additional audio attributes.
-        
-        Parameters:
-        ----------
-        user_audios_map (dictionary): A map where keys are user IDs and values are lists of audio file paths. 
-        
-        Returns:
-        -------
-        Dict: A dictionary containing the extracted attributes for each user and audio file.
+        Computes and adds Speaker Embeddings to the Chroma Collection.
+        Returns the attributes AND the generated ChromaDB ID for each file.
         """
         all_extracted_attributes = {}
 
         for user_id, wavlist in user_audios_map.items():
             if not wavlist:
-                print(f"Skipping user {user_id}: no audio files provided.")
                 continue
 
             try:
+                # 1. Compute Embeddings
                 embeddings = self.compute_embeddings(wavlist)
+                # Handle single file case (embedding might not be a list of tensors if only 1 file)
+                if len(wavlist) == 1 and len(embeddings.shape) == 2:
+                     # embeddings shape is [1, emb_dim]
+                     pass
+                
                 embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
-                documents = wavlist
-                ids = [str(uuid.uuid4()) for _ in wavlist]
+                
+                # 2. Generate IDs
+                # We generate a UUID for every file. This ID is crucial for later retrieval/identification.
+                generated_ids = [str(uuid.uuid4()) for _ in wavlist]
 
-                # Prepare metadatas and extract attributes
+                documents = wavlist
                 metadatas = []
                 user_attributes_list = []
-                for wav_path in wavlist:
+
+                for i, wav_path in enumerate(wavlist):
                     # Extract attributes
                     attributes = self.extract_audio_attributes(wav_path)
+                    current_id = generated_ids[i]
                     
-                    # Create the metadata for ChromaDB
+                    # Create metadata for ChromaDB
                     metadata = {
                         "user_id": user_id,
                         "audio_file": wav_path,
-                        **attributes  #
+                        **attributes
                     }
                     metadatas.append(metadata)
 
-                    # Prepare attributes for the return value
+                    # Prepare return data (Including the ID)
                     user_attributes_list.append({
-                        "filepath": wav_path, # We return the full path to map it in the endpoint
+                        "id": current_id,    
+                        "filepath": wav_path, 
                         "attributes": attributes
                     })
 
-                # Add all embeddings for this user in a single batch
+                # 3. Add to ChromaDB
                 self._collection.add(
                     documents=documents,
                     metadatas=metadatas,
-                    ids=ids,
+                    ids=generated_ids,
                     embeddings=embedding_vectors
                 )
                 
@@ -154,87 +157,87 @@ class _Identification_Service:
 
         return all_extracted_attributes
 
-
-    def compute_query_attributes(self, audio_files: List[str]) -> List[Dict[str, any]]:
+    def identify_by_id(self, query_ids: List[str], top_k: int = 5) -> List[Dict[str, Any]]:
         """
-        Computes embeddings and extracts attributes for a list of query audio files.
-        The computed embeddings are not saved in the chroma collection.
+        Retrieves embeddings for the given `query_ids` from the database 
+        and searches for the closest matches.
         
-        Parameters:
-        ----------
-        audio_files (List[str]): List of audio file paths to process
-
-        Returns:
-        -------
-        List[Dict[str, Any]]: A list of dictionaries, one for each file, containing:
-                               - "embedding": The computed embedding vector (List[float])
-                               - "attributes": The extracted audio attributes (Dict)
-        """
-        results = []
-        if not audio_files:
-            return results
-
-        try:
-            # Compute embeddings in a batch
-            embeddings = self.compute_embeddings(audio_files)
-            embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
-
-            # Extract attributes for each file
-            for i, wav_path in enumerate(audio_files):
-                attributes = self.extract_audio_attributes(wav_path)
-                results.append({
-                    "embedding": embedding_vectors[i],
-                    "attributes": attributes
-                })
-            
-            return results
-
-        except Exception as e:
-            print(f"Failed to compute query attributes for batch: {e}")
-            return []
-
-
-    def identify_by_embedding(self, query_embeddings: List[List[float]], top_k: int = 5) -> List[List[str]]:
-        """
-        Queries the Chroma DB to find the top-k closest user embeddings
-        for a given list of *pre-computed* query embeddings.
+        Strategy:
+        1. Fetch top_k + 1 results (to account for the file matching itself).
+        2. Filter out the result where result_id == query_id. (This is needed since query embeddings are saved in the Chroma Collection already)
+        3. Slice the list to return exactly top_k results.
 
         Parameters:
         ----------
-        query_embeddings (List[List[float]]): List of embedding vectors to query with
-        top_k (int): Number of top matches to return for each input file
+        query_ids (List[str]): List of ChromaDB IDs to use as queries.
+        top_k (int): Number of top matches to return.
 
         Returns:
         -------
-        List[List[str]]: A list where each sublist contains the user IDs corresponding
-                        to the top-k closest matches for a given input embedding
+        List[Dict]: A list of results. Each result contains the 'query_id' 
+                    and a list of 'matches' (user_ids).
         """
-        if not query_embeddings:
+        if not query_ids:
             return []
             
         try:
-            # Query Chroma collection
-            results = self._collection.query(
-                query_embeddings=query_embeddings,
-                n_results=top_k
+            # 1. Retrieve the embeddings
+            record = self._collection.get(
+                ids=query_ids,
+                include=["embeddings"]
             )
+            
+            embs_found = record.get('embeddings')
+            
+            # Safe check for empty embeddings
+            if embs_found is None or len(embs_found) == 0:
+                print(f"No embeddings found for ids: {query_ids}")
+                return []
 
-            # Extract user IDs from metadata
-            matches = []
-            if "metadatas" in results and results["metadatas"]:
-                for metadata_list in results["metadatas"]:
-                    user_ids = [meta["user_id"] for meta in metadata_list]
-                    matches.append(user_ids)
-            else:
-                # Handle case where no matches are found
-                return [[] for _ in query_embeddings]
+            # 2. Run the Query for Top-K + 1
+            query_results = self._collection.query(
+                query_embeddings=embs_found,
+                n_results=top_k + 1 
+            )
+            
+            mapped_results = []
+            
+            # The query_results arrays correspond to the order of fetched_ids
+            fetched_ids = record["ids"]
+            
+            for i, query_id in enumerate(fetched_ids):
+                matches_for_this_id = []
+                
+                # Check if we have results for this specific query
+                # Chroma returns a list of lists (one list per query embedding)
+                if (query_results.get("ids") and query_results.get("metadatas") and 
+                    len(query_results["ids"]) > i):
+                    
+                    found_result_ids = query_results["ids"][i]
+                    found_metadatas = query_results["metadatas"][i]
+                    
+                    # Filter out the self-match
+                    filtered_matches = []
+                    for res_id, res_meta in zip(found_result_ids, found_metadatas):
+                        # ONLY include if the ID is strictly different from the query ID
+                        if res_id != query_id:
+                            filtered_matches.append(res_meta["user_id"])
+                    
+                    # 3. Slice to ensure we return exactly top_k (e.g., 5)
+                    # If we didn't find a self-match, we might have 6 items. 
+                    # If we did, we have 5. This ensures consistency.
+                    matches_for_this_id = filtered_matches[:top_k]
 
-            return matches
+                mapped_results.append({
+                    "query_id": query_id,
+                    "matches": matches_for_this_id
+                })
+
+            return mapped_results
 
         except Exception as e:
-            print(f"Identification by embedding failed: {e}")
-            return [[] for _ in query_embeddings]
-
+            print(f"Identification by ID failed: {e}")
+            return []
 
 
 
