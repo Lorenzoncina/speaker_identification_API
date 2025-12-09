@@ -1,5 +1,5 @@
 """
-Script Name: diarization_service.py
+Script Name: identification_service.py
 
 Description:
 
@@ -21,7 +21,7 @@ from nemo.collections.asr.models import EncDecSpeakerLabelModel
 
 class _Identification_Service:
     """
-    This class wrap all functionalitites of the diarization system
+    This class wrap all functionalitites of the identification system
     """
 
     # Service instance and models

@@ -16,7 +16,7 @@ BASE_URL = "http://localhost:8000"
 
 # Directories for Enrollment
 # (We only need these for the 'extract_attributes' task to find files to upload)
-IAMI_TEST_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Clean_audio_probe_audios"
+IAMI_TEST_FILES = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_to_enroll"
 
 def collect_audio_files(root_dir):
     """
