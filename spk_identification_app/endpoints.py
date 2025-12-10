@@ -11,8 +11,11 @@ import uuid
 import base64
 import tempfile
 import torch
-from typing import List, Dict
-from fastapi import FastAPI, Request
+import json
+import shutil
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -25,47 +28,71 @@ from .identification_service import Identification_Service #for local test
 # Pydantic Models
 # ===================================================================
 
-class AudioContent(BaseModel):
-    filename: str
-    content: str  # Base64 encoded audio
+class AttributeType(BaseModel):
+    name: str
+    entry_type: str = "natural_person"
+    data_type: str = "string"
 
-class AttributeDetails(BaseModel):
-    gender: str
-    language: str
-    age: str
+class IamiAttribute(BaseModel):
+    type: AttributeType
+    values: List[Any]
+    confidences: List[float] = [1.0]
+    source: Dict = {}
+    notes: str = ""
 
-class FileAttributes(BaseModel):
-    """
-    Now includes the 'id' field, which is the unique key in ChromaDB.
-    """
+class Relationship(BaseModel):
+    source_entry_id: str
+    target_entry_id: str
+    relationship_type: str
+    metadata: Dict = {}
+
+class Entry(BaseModel):
     id: str
-    filename: str
-    attributes: AttributeDetails
+    collection: str = "natural_person"
+    attributes: List[IamiAttribute]
+    relationships: List[Relationship] = []
+    collection_db_entry_id: Optional[str] = None # The ChromaDB ID
+    enrollment_timestamp: str
+    enrollment_operator: str = "system"
+    session_id: Optional[str] = None
+    case_id: Optional[str] = None
+    group_id: Optional[str] = None
 
-# --- /extract_attributes Models ---
+class IamiExtractionResponse(BaseModel):
+    entries: List[Entry]
+    debug_info: Dict = {}
+    case_id: Optional[str] = None
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    timestamp: str
+    success: bool
+    message: str
 
-class ExtractionResponse(BaseModel):
-    status: str
-    enrolled_users: List[str]
-    # Returns map of User ID -> List of their files (with generated IDs and attributes)
-    extracted_attributes: Dict[str, List[FileAttributes]]
+# Model for parsing the 'request_data' JSON string
+class AudioRequestData(BaseModel):
+    case_id: Optional[str] = None
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    timestamp: Optional[str] = None
+    metadata: Optional[Dict] = None
+    return_debug_info: bool = False
+    # We ignore 'audios' list inside here for logic, as we process the actual file uploads
 
-# --- /identify Models ---
+# ===================================================================
+# Identify & User Management Models
+# ===================================================================
 
 class IdentifyPayload(BaseModel):
-    """
-    Now takes IDs of previously enrolled files, not raw embeddings.
-    """
-    query_ids: List[str] = Field(..., example=["550e8400-e29b-41d4-a716-446655440000"])
-    top_k: int = Field(default=5, ge=1)
+    query_ids: List[str]
+    top_k: int = 5
 
 class IdentificationResult(BaseModel):
     query_id: str
-    matches: List[str] # List of user_ids found
+    matches: List[str]
 
 class IdentifyResponse(BaseModel):
     status: str
-    results: List[IdentificationResult]
+    results: List[Dict[str, Any]] # Using Dict to allow flexibility from service return
 
 class UserIdPayload(BaseModel):
     user_id: str
@@ -127,6 +154,45 @@ service = Identification_Service(
 )
 
 # ===================================================================
+# Helper Functions
+# ===================================================================
+
+def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribute]:
+    """
+    Converts the flat dictionary from identification_service 
+    (e.g., {'language': 'en', 'gender': 'unavailable'})
+    into the verbose IAMI list format.
+    #TODo for each attribute, we should also provude the confidence score. For now they are hardcoded fixed values just to test the integration.
+    """
+    iami_attributes = []
+    
+    # Map Language
+    if "language" in internal_attributes:
+        iami_attributes.append(IamiAttribute(
+            type=AttributeType(name="language", data_type="string"),
+            values=[internal_attributes["language"]],
+            confidences=[0.9] # Placeholder confidence
+        ))
+        
+    # Map Gender
+    if "gender" in internal_attributes:
+        iami_attributes.append(IamiAttribute(
+            type=AttributeType(name="gender", data_type="string"),
+            values=[internal_attributes["gender"]],
+            confidences=[0] # Placeholder confidence
+        ))
+    
+    # Map Age
+    if "age" in internal_attributes:
+        iami_attributes.append(IamiAttribute(
+            type=AttributeType(name="age", data_type="string"),
+            values=[internal_attributes["age"]],
+            confidences=[0] # Placeholder confidence
+        ))
+        
+    return iami_attributes
+
+# ===================================================================
 # API Endpoints
 # ===================================================================
 
@@ -153,56 +219,94 @@ async def delete_user_embeddings(payload: UserIdPayload):
 
 # --- Core Endpoints ---
 
-@app.post("/speaker-ID/extract_attributes", response_model=ExtractionResponse, tags=["Core Functionality"])
-async def extract_attributes(payload: Dict[str, List[AudioContent]]):
+@app.post("/speaker-ID/extract_attributes", response_model=IamiExtractionResponse, tags=["Core Functionality"])
+async def extract_attributes(
+    audios: List[UploadFile] = File(...),
+    request_data: str = Form(...)
+):
     """
-    Uploads audio files, computes embeddings, and saves them to ChromaDB.
-    Returns the extracted attributes AND the new 'id' for each file.
+    IAMI Compliant Endpoint.
+    Accepts multipart/form-data with binary files and a JSON string.
     """
     if not service:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
     
+    # 1. Parse the request_data JSON string
     try:
-        user_audio_path_map = {}
-        temp_path_to_filename = {}
-        
+        req_data_dict = json.loads(request_data)
+        req_model = AudioRequestData(**req_data_dict)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid JSON in request_data: {str(e)}")
+
+    # Use case_id as the grouping key for the speaker (User ID)
+    # If case_id is missing, we generate a random session ID to group these files
+    user_id_key = req_model.case_id if req_model.case_id else f"session_{uuid.uuid4()}"
+
+    entries_output = []
+    
+    try:
         with tempfile.TemporaryDirectory() as tmpdir:
-            # Save Base64 to temp files
-            for user_id, audio_entries in payload.items():
-                user_audio_path_map[user_id] = []
-                for entry in audio_entries:
-                    audio_bytes = base64.b64decode(entry.content)
-                    # Create unique temp file
-                    temp_path = os.path.join(tmpdir, f"{uuid.uuid4()}_{entry.filename}")
-                    with open(temp_path, "wb") as f:
-                        f.write(audio_bytes)
-                    user_audio_path_map[user_id].append(temp_path)
-                    temp_path_to_filename[temp_path] = entry.filename
+            user_audio_path_map = {user_id_key: []}
             
-            # Process via Service
+            # 2. Save UploadFiles to disk
+            for audio_file in audios:
+                # Sanitize filename
+                safe_filename = os.path.basename(audio_file.filename)
+                temp_path = os.path.join(tmpdir, safe_filename)
+                
+                with open(temp_path, "wb") as buffer:
+                    shutil.copyfileobj(audio_file.file, buffer)
+                
+                user_audio_path_map[user_id_key].append(temp_path)
+            
+            # 3. Call the Logic Service
+            # Returns: Dict[user_id, List[{id, filepath, attributes}]]
             extraction_results = service.extract_attributes(user_audio_path_map)
             
-            # Map results to response model
-            final_attributes = {}
-            for user_id, results_list in extraction_results.items():
-                final_attributes[user_id] = []
-                for result in results_list:
-                    temp_path = result.get("filepath")
-                    orig_name = temp_path_to_filename.get(temp_path, "unknown")
+            # 4. Map Service Results to IAMI Response Structure
+            current_time_str = datetime.utcnow().isoformat()
+            
+            if user_id_key in extraction_results:
+                for result_item in extraction_results[user_id_key]:
                     
-                    final_attributes[user_id].append({
-                        "id": result.get("id"), # Return the ID generated by service
-                        "filename": orig_name,
-                        "attributes": result.get("attributes")
-                    })
+                    # Convert internal flat attributes to IAMI complex attributes
+                    converted_attrs = map_attributes_to_iami_format(result_item["attributes"])
+                    
+                    # Create the Entry object
+                    entry = Entry(
+                        id=str(uuid.uuid4()), # ID of this response object
+                        collection="natural_person",
+                        attributes=converted_attrs,
+                        relationships=[], # No relationships logic defined yet
+                        collection_db_entry_id=result_item["id"], # The ChromaDB UUID
+                        enrollment_timestamp=current_time_str,
+                        session_id=req_model.session_id,
+                        case_id=req_model.case_id,
+                        group_id=user_id_key # Maps to the user grouping
+                    )
+                    entries_output.append(entry)
 
-            return ExtractionResponse(
-                status="success",
-                enrolled_users=list(payload.keys()),
-                extracted_attributes=final_attributes
-            )
+        # 5. Construct Final Response
+        return IamiExtractionResponse(
+            entries=entries_output,
+            debug_info={"processed_files": len(audios)},
+            case_id=req_model.case_id,
+            session_id=req_model.session_id,
+            request_id=req_model.request_id,
+            timestamp=datetime.utcnow().isoformat(),
+            success=True,
+            message="Audio attributes extracted and speaker enrolled successfully."
+        )
+
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": f"Extraction failed: {str(e)}"})
+        # Return a valid response structure even on failure, with success=False
+        return IamiExtractionResponse(
+            entries=[],
+            timestamp=datetime.utcnow().isoformat(),
+            success=False,
+            message=f"Processing failed: {str(e)}",
+            request_id=req_model.request_id
+        )
 
 @app.post("/speaker-ID/identify", response_model=IdentifyResponse, tags=["Core Functionality"])
 async def identify_speakers(payload: IdentifyPayload):
