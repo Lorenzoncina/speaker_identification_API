@@ -223,9 +223,14 @@ class _Identification_Service:
                     for res_id, res_meta, res_dist in zip(found_ids, found_metas, found_dists):
                         # Filter out self-match
                         if res_id != query_id:
-                            # Convert L2 distance to confidence score
-                            # 0 distance -> 1.0 score
-                            score = 1.0 / (1.0 + res_dist)
+                            # OLD (Euclidean)
+                            # score = 1.0 / (1.0 + res_dist)
+
+                            # NEW (Cosine)
+                            # Chroma returns Cosine Distance (0 to 2). We want Similarity (1 to -1, clipped to 0-1).
+                            # Similarity = 1 - Distance
+                            score = 1.0 - res_dist
+                            score = max(0.0, score) # Clip negative scores if any
                             
                             filtered_matches.append({
                                 "chroma_id": res_id,
@@ -265,7 +270,7 @@ def Identification_Service(embedding_model, language_processor, language_model, 
         
         # 2. Connect to ChromaDB
         _Identification_Service._chroma_client = PersistentClient(path=chroma_client)
-        _Identification_Service._collection = _Identification_Service._chroma_client.get_or_create_collection(name=collection_name)
+        _Identification_Service._collection = _Identification_Service._chroma_client.get_or_create_collection(name=collection_name, metadata={"hnsw:space": "cosine"})
         
     return _Identification_Service._instance
 
