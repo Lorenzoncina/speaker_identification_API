@@ -2,12 +2,25 @@
 Script Name: identification_service.py
 
 Description:
+This service handles the core logic for Speaker Identification. It manages the extraction of 
+speaker embeddings (using Nvidia Titanet), audio attribute extraction (using Whisper for language detection), 
+and the storage/retrieval of these embeddings using a ChromaDB vector database. It supports 
+different data types ('enroll' vs 'probe') to implement selective search logic where probes 
+are only matched against enrollment data or other probes from the same session.
 
 Key Components:
+- _Identification_Service (Singleton): Main class wrapping all AI models and database interactions.
+- Titanet (EncDecSpeakerLabelModel): Computes speaker embeddings from audio waveforms.
+- Whisper (WhisperForConditionalGeneration): Used for language identification/transcription tasks.
+- ChromaDB: Vector database for storing embeddings with metadata (user_id, session_id, data_type).
+- extract_attributes: Processes audio files, extracts embeddings/attributes, and enrolls them in the DB.
+- identify_by_id: Performs vector similarity search with specific filtering rules (Enroll vs Probe logic).
 
 Usage:
+This script is intended to be imported and instantiated by the FastAPI `endpoints.py` script.
+It relies on pre-loaded models passed via the factory function `Identification_Service`.
 
-
+Author: Lorenzo Concina
 Date: 08/07/2025
 """
 import uuid
@@ -93,29 +106,28 @@ class _Identification_Service:
         }
 
 
-    def extract_attributes(self, user_audios_map: Dict[str, List[str]]) -> Dict:
+    def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str) -> Dict:
         """
-        Computes and adds Speaker Embeddings to the Chroma Collection.
+        Computes embeddings and saves them to ChromaDB with specific metadata tags.
         Returns the attributes AND the generated ChromaDB ID for each file.
+        Attributes are currelty not saved in the Chroma collection metadata, just treturned.
+        
+        Parameters:
+        - data_type: "enroll" or "probe"
+        - session_id: The session context (crucial for probes)
         """
         all_extracted_attributes = {}
-
+        #iterate on each user
         for user_id, wavlist in user_audios_map.items():
-            if not wavlist:
-                continue
+            if not wavlist: continue
 
             try:
                 # 1. Compute Embeddings
                 embeddings = self.compute_embeddings(wavlist)
-                # Handle single file case (embedding might not be a list of tensors if only 1 file)
-                if len(wavlist) == 1 and len(embeddings.shape) == 2:
-                     # embeddings shape is [1, emb_dim]
-                     pass
-                
+                if len(wavlist) == 1 and len(embeddings.shape) == 2: pass
                 embedding_vectors = [emb.squeeze().cpu().tolist() for emb in embeddings]
-                
-                # 2. Generate IDs
-                # We generate a UUID for every file. This ID is crucial for later retrieval/identification.
+
+                # 2. Generate IDs (Id identifying each embedding in the Chroma collection)
                 generated_ids = [str(uuid.uuid4()) for _ in wavlist]
 
                 documents = wavlist
@@ -123,109 +135,104 @@ class _Identification_Service:
                 user_attributes_list = []
 
                 for i, wav_path in enumerate(wavlist):
-                    # Extract attributes
                     attributes = self.extract_audio_attributes(wav_path)
                     current_id = generated_ids[i]
                     
-                    # Create metadata for ChromaDB
                     metadata = {
-                        "user_id": user_id,
-                        "audio_file": wav_path,
+                        "user_id": user_id, 
+                        "audio_file": wav_path, 
+                        "data_type": data_type,       # 'enroll' or 'probe'
+                        "session_id": session_id,     # Store session_id for filtering later
                         **attributes
                     }
                     metadatas.append(metadata)
-
-                    # Prepare return data (Including the ID)
+                    
                     user_attributes_list.append({
                         "id": current_id,    
                         "filepath": wav_path, 
                         "attributes": attributes
                     })
-
+                
                 # 3. Add to ChromaDB
                 self._collection.add(
-                    documents=documents,
-                    metadatas=metadatas,
-                    ids=generated_ids,
+                    documents=documents, 
+                    metadatas=metadatas, 
+                    ids=generated_ids, 
                     embeddings=embedding_vectors
                 )
-                
                 all_extracted_attributes[user_id] = user_attributes_list
-
             except Exception as e:
-                print(f"Failed to process audio files for user {user_id}: {e}")
+                print(f"Failed to process user {user_id}: {e}")
 
         return all_extracted_attributes
 
-    def identify_by_id(self, query_ids: List[str], top_k: int = 5) -> List[Dict[str, Any]]:
+    def identify_by_id(self, query_ids: List[str], top_k: int = 5, session_id: str = None) -> List[Dict[str, Any]]:
         """
-        Retrieves embeddings for the given `query_ids` from the database 
-        and searches for the closest matches.
-        
-        Strategy:
-        1. Fetch top_k + 1 results (to account for the file matching itself).
-        2. Filter out the result where result_id == query_id. (This is needed since query embeddings are saved in the Chroma Collection already)
-        3. Slice the list to return exactly top_k results.
-
-        Parameters:
-        ----------
-        query_ids (List[str]): List of ChromaDB IDs to use as queries.
-        top_k (int): Number of top matches to return.
-
-        Returns:
-        -------
-        List[Dict]: A list of results. Each result contains the 'query_id' 
-                    and a list of 'matches' (user_ids).
+        Retrieves embeddings for query_ids and finds closest matches using filtered search.
+        For each embedding, se search against the 'enrolled' data and 'probe' data with same session_id
         """
         if not query_ids:
             return []
             
         try:
-            # 1. Retrieve the embeddings
-            record = self._collection.get(
-                ids=query_ids,
-                include=["embeddings"]
-            )
-            
+            # 1. Retrieve the embedding for the probe ID
+            record = self._collection.get(ids=query_ids, include=["embeddings"])
             embs_found = record.get('embeddings')
             
-            # Safe check for empty embeddings
+            # Safe check for None or Empty 
             if embs_found is None or len(embs_found) == 0:
                 print(f"No embeddings found for ids: {query_ids}")
                 return []
 
-            # 2. Run the Query for Top-K + 1
+            # 2. Construct the ChromaDB Filter
+            # Match 'enroll' OR ('probe' AND same session)
+            where_filter = {
+                "$or": [
+                    {"data_type": "enroll"},
+                    {
+                        "$and": [
+                            {"data_type": "probe"},
+                            {"session_id": session_id if session_id else "none"}
+                        ]
+                    }
+                ]
+            }
+
+            # 3. Query with Filter
             query_results = self._collection.query(
                 query_embeddings=embs_found,
-                n_results=top_k + 1 
+                n_results=top_k + 1,
+                include=["metadatas", "distances"],
+                where=where_filter
             )
             
             mapped_results = []
-            
-            # The query_results arrays correspond to the order of fetched_ids
-            fetched_ids = record["ids"]
+            fetched_ids = record["ids"] 
             
             for i, query_id in enumerate(fetched_ids):
                 matches_for_this_id = []
                 
                 # Check if we have results for this specific query
-                # Chroma returns a list of lists (one list per query embedding)
-                if (query_results.get("ids") and query_results.get("metadatas") and 
-                    len(query_results["ids"]) > i):
+                if (query_results.get("ids") and len(query_results["ids"]) > i):
+                    found_ids = query_results["ids"][i]
+                    found_metas = query_results["metadatas"][i]
+                    found_dists = query_results["distances"][i]
                     
-                    found_result_ids = query_results["ids"][i]
-                    found_metadatas = query_results["metadatas"][i]
-                    
-                    # Filter out the self-match
                     filtered_matches = []
-                    for res_id, res_meta in zip(found_result_ids, found_metadatas):
-                        # ONLY include if the ID is strictly different from the query ID
-                        if res_id != query_id:
-                            filtered_matches.append(res_meta["user_id"])
                     
-                    # 3. Slice to ensure we return exactly top_k (e.g., 5)
-                    # If we didn't find a self-match, we might have 6 items. 
-                    # If we did, we have 5. This ensures consistency.
+                    for res_id, res_meta, res_dist in zip(found_ids, found_metas, found_dists):
+                        # Filter out self-match
+                        if res_id != query_id:
+                            # Convert L2 distance to confidence score
+                            # 0 distance -> 1.0 score
+                            score = 1.0 / (1.0 + res_dist)
+                            
+                            filtered_matches.append({
+                                "chroma_id": res_id,
+                                "score": score,
+                                "metadata": res_meta
+                            })
+                    
                     matches_for_this_id = filtered_matches[:top_k]
 
                 mapped_results.append({
@@ -236,7 +243,8 @@ class _Identification_Service:
             return mapped_results
 
         except Exception as e:
-            print(f"Identification by ID failed: {e}")
+            # Print error to server logs so we can debug
+            print(f"Identification failed: {e}")
             return []
 
 
