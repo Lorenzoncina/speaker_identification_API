@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
-from .identification_service import Identification_Service 
+from identification_service import Identification_Service #for Docker
+#from .identification_service import Identification_Service #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  

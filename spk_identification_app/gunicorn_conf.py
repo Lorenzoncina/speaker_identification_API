@@ -1,5 +1,5 @@
-bind = "0.0.0.0:8000"
-workers = 4
+bind = "0.0.0.0:8006"
+workers = 1
 worker_class = "uvicorn.workers.UvicornWorker"
 timeout = 300  # allow long uploads
 loglevel = "info"
