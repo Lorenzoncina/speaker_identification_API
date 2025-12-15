@@ -2,7 +2,8 @@
 This script is runned I build the image to download all the necessary models and save them in the image.
 
 The image will contain both code and models.
-T
+Author: Lorenzo Concina
+Date: 10/12/2025
 """
 import os
 from nemo.collections.asr.models import EncDecSpeakerLabelModel

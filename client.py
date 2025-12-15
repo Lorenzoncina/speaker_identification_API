@@ -13,11 +13,11 @@ import uuid
 from datetime import datetime, timezone
 from collections import defaultdict
 
-BASE_URL = "http://localhost:8000"
+BASE_URL = "http://localhost:8006"
 
 # Directories
 IAMI_TEST_FILES_ENROLL = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_to_enroll"
-IAMI_TEST_FILES_PROBE = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_probe_2"
+IAMI_TEST_FILES_PROBE = "/home/lorenzo-concina/development/datasets/Voice_recording_three_suspects/Audio_probe_1"
 
 def collect_audio_files(root_dir):
     """Collects all .wav/.mp3 files from a directory and groups them by user ID (prefix)."""
@@ -63,7 +63,7 @@ if __name__ == "__main__":
                 exit()
 
             for user_id, file_paths in files_map.items():
-                print(f"\n📤 Uploading {len(file_paths)} files for User: {user_id}...")
+                print(f"\n Uploading {len(file_paths)} files for User: {user_id}...")
 
                 req_data_dict = {
                     "case_id": user_id,
@@ -90,18 +90,18 @@ if __name__ == "__main__":
                     resp_json = response.json()
 
                     if resp_json.get("success"):
-                        print(f"   ✅ Success")
+                        print(f"    Success")
                         for entry in resp_json.get("entries", []):
-                            print(f"      📄 ID: {entry.get('collection_db_entry_id')}")
+                            print(f"       ID: {entry.get('collection_db_entry_id')}")
                             # --- PRINT ATTRIBUTES ---
                             if entry.get("attributes"):
-                                print("      📊 Attributes:")
+                                print("       Attributes:")
                                 for attr in entry["attributes"]:
                                     name = attr.get("type", {}).get("name", "unknown")
                                     val = attr.get("values", ["N/A"])[0]
                                     print(f"         - {name}: {val}")
                     else:
-                        print(f"   ❌ Failed: {resp_json.get('message')}")
+                        print(f"    Failed: {resp_json.get('message')}")
 
                 finally:
                     for f in opened_files: f.close()
@@ -119,10 +119,10 @@ if __name__ == "__main__":
 
             # SINGLE SESSION ID for all probes in this batch
             shared_session_id = str(uuid.uuid4())
-            print(f"ℹ️  Using Shared Session ID: {shared_session_id}")
+            print(f"ℹ  Using Shared Session ID: {shared_session_id}")
 
             for user_id, file_paths in files_map.items():
-                print(f"\n📤 Uploading {len(file_paths)} files for User: {user_id}...")
+                print(f"\n Uploading {len(file_paths)} files for User: {user_id}...")
 
                 req_data_dict = {
                     "case_id": user_id,
@@ -149,18 +149,18 @@ if __name__ == "__main__":
                     resp_json = response.json()
 
                     if resp_json.get("success"):
-                        print(f"   ✅ Success")
+                        print(f"    Success")
                         for entry in resp_json.get("entries", []):
-                            print(f"      📄 ID: {entry.get('collection_db_entry_id')}")
+                            print(f"       ID: {entry.get('collection_db_entry_id')}")
                             # --- PRINT ATTRIBUTES ---
                             if entry.get("attributes"):
-                                print("      📊 Attributes:")
+                                print("       Attributes:")
                                 for attr in entry["attributes"]:
                                     name = attr.get("type", {}).get("name", "unknown")
                                     val = attr.get("values", ["N/A"])[0]
                                     print(f"         - {name}: {val}")
                     else:
-                        print(f"   ❌ Failed: {resp_json.get('message')}")
+                        print(f"    Failed: {resp_json.get('message')}")
 
                 finally:
                     for f in opened_files: f.close()
@@ -170,7 +170,7 @@ if __name__ == "__main__":
         # ==========================================
         elif args.task == "identify":
             if not args.query_id:
-                print("❌ Error: --query_id is required.")
+                print(" Error: --query_id is required.")
                 exit()
 
             current_session = args.session_id if args.session_id else str(uuid.uuid4())
@@ -219,11 +219,11 @@ if __name__ == "__main__":
                     db_id = candidate.get("collection_db_entry_id")
                     reasoning = m.get("reasoning", [""])[0]
                     
-                    print(f"   👉 User: {group} | Score: {score:.4f} | ID: {db_id}")
-                    print(f"      📝 {reasoning}")
+                    print(f"    User: {group} | Score: {score:.4f} | ID: {db_id}")
+                    print(f"       {reasoning}")
                     print("-" * 30)
             else:
-                print(f"❌ Error: {resp_json.get('message')}")
+                print(f" Error: {resp_json.get('message')}")
 
         elif args.task == "list_users":
             response = requests.get(f"{BASE_URL}/speaker-ID/users")

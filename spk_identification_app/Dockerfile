@@ -30,4 +30,4 @@ COPY . /app
 EXPOSE 8006
 
 # Start Server
-CMD ["gunicorn", "--config", "spk_identification_app/gunicorn_conf.py", "spk_identification_app.endpoints:app"]
+CMD ["gunicorn", "--config", "gunicorn_conf.py", "endpoints:app"]
