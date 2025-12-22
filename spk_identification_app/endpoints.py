@@ -211,41 +211,49 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Invalid JSON in request_data: {str(e)}")
 
-    user_id_key = req_model.case_id if req_model.case_id else f"session_{uuid.uuid4()}"
+
     entries_output = []
     
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
-            user_audio_path_map = {user_id_key: []}
+            user_audio_path_map = {}
             
             for audio_file in audios:
+                #1. Generate a unique "Speaker ID" for this specific file
+                unique_speaker_id = str(uuid.uuid4())
+
+                # 2. Save file to temp
                 safe_filename = os.path.basename(audio_file.filename)
                 temp_path = os.path.join(tmpdir, safe_filename)
                 with open(temp_path, "wb") as buffer:
                     shutil.copyfileobj(audio_file.file, buffer)
-                user_audio_path_map[user_id_key].append(temp_path)
+
+                # 3. Create the mapping: { UniqueID -> [File Path] }
+                user_audio_path_map[unique_speaker_id] = [temp_path]
             
             # --- CALL SERVICE WITH data_type AND session_id ---
             extraction_results = service.extract_attributes(
                 user_audios_map=user_audio_path_map,
                 data_type=data_type,
-                session_id=req_model.session_id
+                session_id=req_model.session_id,
+                case_id=req_model.case_id
             )
             
             current_time_str = datetime.utcnow().isoformat()
             
-            if user_id_key in extraction_results:
-                for result_item in extraction_results[user_id_key]:
+            for assigned_user_id, results_list in extraction_results.items():
+                for result_item in results_list:
                     converted_attrs = map_attributes_to_iami_format(result_item["attributes"])
+                    
                     entry = Entry(
-                        id=str(uuid.uuid4()),
+                        id=str(uuid.uuid4()),         # Unique ID for this API response object
                         collection="natural_person",
                         attributes=converted_attrs,
-                        collection_db_entry_id=result_item["id"],
+                        collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
                         enrollment_timestamp=current_time_str,
                         session_id=req_model.session_id,
                         case_id=req_model.case_id,
-                        group_id=user_id_key
+                        group_id=assigned_user_id 
                     )
                     entries_output.append(entry)
 

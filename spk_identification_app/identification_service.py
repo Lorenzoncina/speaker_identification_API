@@ -106,7 +106,7 @@ class _Identification_Service:
         }
 
 
-    def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str) -> Dict:
+    def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str, case_id: str = None) -> Dict:
         """
         Computes embeddings and saves them to ChromaDB with specific metadata tags.
         Returns the attributes AND the generated ChromaDB ID for each file.
@@ -139,10 +139,11 @@ class _Identification_Service:
                     current_id = generated_ids[i]
                     
                     metadata = {
-                        "user_id": user_id, 
+                        "user_id": user_id,       # a unique UUID (The "Speaker Label")
                         "audio_file": wav_path, 
-                        "data_type": data_type,       # 'enroll' or 'probe'
-                        "session_id": session_id,     # Store session_id for filtering later
+                        "data_type": data_type,
+                        "session_id": session_id,
+                        "case_id": case_id,       
                         **attributes
                     }
                     metadatas.append(metadata)
