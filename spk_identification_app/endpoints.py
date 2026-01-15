@@ -11,10 +11,10 @@ import shutil
 import tempfile
 import torch
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Annotated
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, Json
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
@@ -196,7 +196,12 @@ def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribu
         ))
     return iami_attributes
 
-async def _process_audio_extraction(audios: List[UploadFile], request_data: str, data_type: str) -> IamiExtractionResponse:
+# Modified helper function signature and logic
+async def _process_audio_extraction(
+    audios: List[UploadFile], 
+    req_model: AudioRequestData, 
+    data_type: str
+) -> IamiExtractionResponse:
     """
     Internal helper to process audio files for both Enroll and Probe endpoints.
     Args:
@@ -205,13 +210,6 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
     if not service:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
     
-    try:
-        req_data_dict = json.loads(request_data)
-        req_model = AudioRequestData(**req_data_dict)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid JSON in request_data: {str(e)}")
-
-
     entries_output = []
     
     try:
@@ -219,7 +217,7 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
             user_audio_path_map = {}
             
             for audio_file in audios:
-                #1. Generate a unique "Speaker ID" for this specific file
+                # 1. Generate a unique "Speaker ID" for this specific file
                 unique_speaker_id = str(uuid.uuid4())
 
                 # 2. Save file to temp
@@ -231,7 +229,7 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
                 # 3. Create the mapping: { UniqueID -> [File Path] }
                 user_audio_path_map[unique_speaker_id] = [temp_path]
             
-            # --- CALL SERVICE WITH data_type AND session_id ---
+            # --- CALL SERVICE ---
             extraction_results = service.extract_attributes(
                 user_audios_map=user_audio_path_map,
                 data_type=data_type,
@@ -246,10 +244,10 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
                     converted_attrs = map_attributes_to_iami_format(result_item["attributes"])
                     
                     entry = Entry(
-                        id=str(uuid.uuid4()),         # Unique ID for this API response object
+                        id=str(uuid.uuid4()),
                         collection="natural_person",
                         attributes=converted_attrs,
-                        collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
+                        collection_db_entry_id=result_item["id"],
                         enrollment_timestamp=current_time_str,
                         session_id=req_model.session_id,
                         case_id=req_model.case_id,
@@ -269,12 +267,15 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
         )
 
     except Exception as e:
+        # Note: req_model might fail here if request_id is not set, 
+        # so we use getattr just in case or default to None
+        req_id = getattr(req_model, 'request_id', None)
         return IamiExtractionResponse(
             entries=[],
             timestamp=datetime.utcnow().isoformat(),
             success=False,
             message=f"Processing failed: {str(e)}",
-            request_id=req_model.request_id
+            request_id=req_id
         )
 
 # ===================================================================
@@ -305,8 +306,8 @@ async def delete_user_embeddings(payload: UserIdPayload):
 # --- 1. Endpoint for ENROLLMENT Data ---
 @app.post("/speaker-ID/extract_attributes", response_model=IamiExtractionResponse, tags=["Core Functionality"])
 async def extract_attributes(
-    audios: List[UploadFile] = File(...),
-    request_data: str = Form(...)
+    audios: Annotated[List[UploadFile], File(...)], 
+    request_data: Annotated[Json[AudioRequestData], Form(...)]
 ):
     """
     Extracts attributes for PERMANENT ENROLLMENT.
@@ -317,8 +318,8 @@ async def extract_attributes(
 # --- 2. Endpoint for PROBE Data ---
 @app.post("/speaker-ID/extract_attributes_probe", response_model=IamiExtractionResponse, tags=["Core Functionality"])
 async def extract_attributes_probe(
-    audios: List[UploadFile] = File(...),
-    request_data: str = Form(...)
+    audios: Annotated[List[UploadFile], File(...)],
+    request_data: Annotated[Json[AudioRequestData], Form(...)]
 ):
     """
     Extracts attributes for SESSION PROBES.

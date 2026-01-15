@@ -25,7 +25,9 @@ def collect_audio_files(root_dir):
     try:
         for filename in os.listdir(root_dir):
             if filename.lower().endswith((".wav", ".mp3")):
-                speaker_id = filename.split("_")[0]
+                # Be careful with split if filename doesn't have underscore
+                parts = filename.split("_")
+                speaker_id = parts[0] if len(parts) > 0 else "unknown"
                 full_path = os.path.join(root_dir, filename)
                 user_audio_map[speaker_id].append(full_path)
     except FileNotFoundError:
@@ -67,33 +69,44 @@ if __name__ == "__main__":
 
                 req_data_dict = {
                     "case_id": user_id,
-                    "session_id": str(uuid.uuid4()), # Random session for enrollment
+                    "session_id": str(uuid.uuid4()), 
                     "request_id": str(uuid.uuid4()),
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "return_debug_info": True
                 }
                 
-                files_payload = []
+                # --- CONSTRUCTION OF MULTIPART PAYLOAD ---
+                # We put BOTH the json data and the files into the 'files' list.
+                # Format for data: ('field_name', (None, 'value_string'))
+                multipart_payload = [
+                    ('request_data', (None, json.dumps(req_data_dict))), 
+                ]
+                
                 opened_files = []
                 try:
                     for fpath in file_paths:
                         f = open(fpath, "rb")
                         opened_files.append(f)
-                        files_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
+                        # Format for file: ('field_name', ('filename', file_obj, 'content_type'))
+                        multipart_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
 
+                    # Note: We use 'files=' for everything. 'requests' handles the multipart boundary automatically.
                     response = requests.post(
                         f"{BASE_URL}/speaker-ID/extract_attributes",
-                        data={"request_data": json.dumps(req_data_dict)},
-                        files=files_payload
+                        files=multipart_payload
                     )
-                    response.raise_for_status()
+                    
+                    # --- DEBUGGING ERROR RESPONSE ---
+                    if response.status_code != 200:
+                        print(f"❌ Error {response.status_code}: {response.text}")
+                        response.raise_for_status()
+
                     resp_json = response.json()
 
                     if resp_json.get("success"):
                         print(f"    Success")
                         for entry in resp_json.get("entries", []):
                             print(f"       ID: {entry.get('collection_db_entry_id')}")
-                            # --- PRINT ATTRIBUTES ---
                             if entry.get("attributes"):
                                 print("       Attributes:")
                                 for attr in entry["attributes"]:
@@ -117,7 +130,6 @@ if __name__ == "__main__":
                 print("No files found.")
                 exit()
 
-            # SINGLE SESSION ID for all probes in this batch
             shared_session_id = str(uuid.uuid4())
             print(f"ℹ  Using Shared Session ID: {shared_session_id}")
 
@@ -126,33 +138,39 @@ if __name__ == "__main__":
 
                 req_data_dict = {
                     "case_id": user_id,
-                    "session_id": shared_session_id, # Shared session
+                    "session_id": shared_session_id, 
                     "request_id": str(uuid.uuid4()),
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "return_debug_info": True
                 }
                 
-                files_payload = []
+                # --- UPDATED MULTIPART PAYLOAD ---
+                multipart_payload = [
+                    ('request_data', (None, json.dumps(req_data_dict))), 
+                ]
+                
                 opened_files = []
                 try:
                     for fpath in file_paths:
                         f = open(fpath, "rb")
                         opened_files.append(f)
-                        files_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
+                        multipart_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
 
                     response = requests.post(
                         f"{BASE_URL}/speaker-ID/extract_attributes_probe",
-                        data={"request_data": json.dumps(req_data_dict)},
-                        files=files_payload
+                        files=multipart_payload
                     )
-                    response.raise_for_status()
+                    
+                    if response.status_code != 200:
+                        print(f"❌ Error {response.status_code}: {response.text}")
+                        response.raise_for_status()
+
                     resp_json = response.json()
 
                     if resp_json.get("success"):
                         print(f"    Success")
                         for entry in resp_json.get("entries", []):
                             print(f"       ID: {entry.get('collection_db_entry_id')}")
-                            # --- PRINT ATTRIBUTES ---
                             if entry.get("attributes"):
                                 print("       Attributes:")
                                 for attr in entry["attributes"]:
@@ -204,7 +222,11 @@ if __name__ == "__main__":
                 headers=headers,
                 data=json.dumps(identify_payload)
             )
-            response.raise_for_status()
+            
+            if response.status_code != 200:
+                 print(f"❌ Error {response.status_code}: {response.text}")
+                 response.raise_for_status()
+
             resp_json = response.json()
             
             print("\n--- RESULTS ---")
