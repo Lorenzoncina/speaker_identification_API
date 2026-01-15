@@ -1,7 +1,7 @@
 """
 Script Name: client.py
 Description: Test script for the IAMI Compliant Speaker Identification API.
-Features: Explicit Enroll vs Probe tasks, Attribute Printing, and Identify.
+Features: Explicit Enroll vs Probe tasks, Attribute Printing, Identify, and Resolve.
 
 Date: 10/12/2025
 """
@@ -38,11 +38,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Client for the IAMI Speaker Identification API')
     
     parser.add_argument('--task', required=True, choices=[
-        'check_connection', 'extract_attributes', 'extract_attributes_probe', 'identify', 'list_users', 'delete_user_embeddings'
+        'check_connection', 'extract_attributes', 'extract_attributes_probe', 'identify', 'resolve', 'list_users', 'delete_user_embeddings'
     ], help='Task to be performed.')
     
     parser.add_argument('--userid', required=False, help='User ID required for deleting a user.')
-    parser.add_argument('--query_id', required=False, help='A specific ChromaDB ID to identify.')
+    parser.add_argument('--query_id', required=False, help='A specific ChromaDB ID to identify or resolve.')
     parser.add_argument('--session_id', required=False, help='The session ID context for the probe.')
 
     args = parser.parse_args()
@@ -76,8 +76,6 @@ if __name__ == "__main__":
                 }
                 
                 # --- CONSTRUCTION OF MULTIPART PAYLOAD ---
-                # We put BOTH the json data and the files into the 'files' list.
-                # Format for data: ('field_name', (None, 'value_string'))
                 multipart_payload = [
                     ('request_data', (None, json.dumps(req_data_dict))), 
                 ]
@@ -87,16 +85,13 @@ if __name__ == "__main__":
                     for fpath in file_paths:
                         f = open(fpath, "rb")
                         opened_files.append(f)
-                        # Format for file: ('field_name', ('filename', file_obj, 'content_type'))
                         multipart_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
 
-                    # Note: We use 'files=' for everything. 'requests' handles the multipart boundary automatically.
                     response = requests.post(
                         f"{BASE_URL}/speaker-ID/extract_attributes",
                         files=multipart_payload
                     )
                     
-                    # --- DEBUGGING ERROR RESPONSE ---
                     if response.status_code != 200:
                         print(f"❌ Error {response.status_code}: {response.text}")
                         response.raise_for_status()
@@ -242,6 +237,75 @@ if __name__ == "__main__":
                     reasoning = m.get("reasoning", [""])[0]
                     
                     print(f"    User: {group} | Score: {score:.4f} | ID: {db_id}")
+                    print(f"       {reasoning}")
+                    print("-" * 30)
+            else:
+                print(f" Error: {resp_json.get('message')}")
+
+        # ==========================================
+        # TASK 4: RESOLVE (New Functionality)
+        # ==========================================
+        elif args.task == "resolve":
+            if not args.query_id:
+                print(" Error: --query_id is required.")
+                exit()
+            if not args.session_id:
+                print(" Error: --session_id is required for Resolution.")
+                exit()
+
+            current_session = args.session_id
+            anchor_uuid = str(uuid.uuid4())
+
+            resolve_payload = {
+                "case_id": "manual_test",
+                "session_id": current_session,
+                "request_id": str(uuid.uuid4()),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "metadata": {},
+                "probe": {
+                    "anchor_entry_id": anchor_uuid,
+                    "entities": [
+                        {
+                            "id": anchor_uuid,
+                            "collection_db_entry_id": args.query_id,
+                            "collection": "natural_person",
+                            "attributes": []
+                        }
+                    ]
+                },
+                "max_results": 5
+            }
+
+            print(f"\n🔍 Resolving ID: {args.query_id} (Session: {current_session})")
+            
+            headers = {"Content-Type": "application/json"}
+            # Notice the endpoint change here
+            response = requests.post(
+                f"{BASE_URL}/speaker-ID/resolve",
+                headers=headers,
+                data=json.dumps(resolve_payload)
+            )
+            
+            if response.status_code != 200:
+                 print(f"❌ Error {response.status_code}: {response.text}")
+                 response.raise_for_status()
+
+            resp_json = response.json()
+            
+            print("\n--- RESOLUTION RESULTS ---")
+            if resp_json.get("success"):
+                matches = resp_json.get("matches", [])
+                if not matches:
+                    print("   No local matches found in this session.")
+                for m in matches:
+                    score = m.get("final_score")
+                    candidate = m.get("candidate_entry", {})
+                    # group might be 'unknown' or a temporary label in probe logic
+                    group = candidate.get("group_id")
+                    db_id = candidate.get("collection_db_entry_id")
+                    reasoning = m.get("reasoning", [""])[0]
+                    
+                    print(f"    Match | Score: {score:.4f} | ID: {db_id}")
                     print(f"       {reasoning}")
                     print("-" * 30)
             else:

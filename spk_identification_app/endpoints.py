@@ -196,7 +196,7 @@ def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribu
         ))
     return iami_attributes
 
-# Modified helper function signature and logic
+
 async def _process_audio_extraction(
     audios: List[UploadFile], 
     req_model: AudioRequestData, 
@@ -278,6 +278,93 @@ async def _process_audio_extraction(
             request_id=req_id
         )
 
+async def _process_identification_request(payload: IdentifyRequest, probe_only: bool) -> IdentifyResponse:
+    """
+    Internal helper to handle both Identification (Enroll+Probe) and Resolution (Probe only).
+    """
+    if not service:
+        return JSONResponse(status_code=500, content={"error": "Service not initialized."})
+    
+    try:
+        # 1. Find the Chroma ID for the anchor
+        target_chroma_id = None
+        anchor_id = payload.probe.anchor_entry_id
+        
+        for entity in payload.probe.entities:
+            if entity.id == anchor_id:
+                target_chroma_id = entity.collection_db_entry_id
+                break
+        
+        if not target_chroma_id:
+            return IdentifyResponse(
+                matches=[], timestamp=datetime.utcnow().isoformat(),
+                success=False, message="Anchor entity ID not found in entities list."
+            )
+
+        # 2. Call Service with the probe_only flag
+        raw_results = service.identify_by_id(
+            query_ids=[target_chroma_id],
+            top_k=payload.max_results,
+            session_id=payload.session_id,
+            probe_only=probe_only 
+        )
+        
+        # 3. Format Results to IAMI standard
+        iami_matches = []
+        current_time_str = datetime.utcnow().isoformat()
+
+        if raw_results and len(raw_results) > 0:
+            matches_data = raw_results[0]["matches"]
+            
+            for match in matches_data:
+                chroma_meta = match.get("metadata", {})
+                converted_attrs = map_attributes_to_iami_format(chroma_meta)
+                
+                candidate = Entry(
+                    id=str(uuid.uuid4()), 
+                    collection="natural_person",
+                    attributes=converted_attrs,
+                    relationships=[],
+                    collection_db_entry_id=match["chroma_id"],
+                    enrollment_timestamp=current_time_str,
+                    session_id=payload.session_id,
+                    case_id=payload.case_id,
+                    group_id=chroma_meta.get("user_id", "unknown")
+                )
+                
+                match_type = chroma_meta.get("data_type", "unknown")
+                match_user = chroma_meta.get("user_id", "unknown")
+                
+                # Custom reasoning text based on mode
+                mode_text = "Resolution" if probe_only else "Identification"
+                reason_text = f"[{mode_text}] Matched {match_user} ({match_type}) with score {match['score']:.4f}"
+                
+                iami_matches.append(MatchResult(
+                    final_score=match["score"],
+                    candidate_entry=candidate,
+                    reasoning=[reason_text]
+                ))
+
+        return IdentifyResponse(
+            matches=iami_matches,
+            debug_info={"queried_chroma_id": target_chroma_id, "mode": "resolution" if probe_only else "identification"},
+            case_id=payload.case_id,
+            session_id=payload.session_id,
+            request_id=payload.request_id,
+            timestamp=current_time_str,
+            success=True,
+            message=f"{'Resolution' if probe_only else 'Identification'} completed successfully."
+        )
+
+    except Exception as e:
+        return IdentifyResponse(
+            matches=[],
+            timestamp=datetime.utcnow().isoformat(),
+            success=False,
+            message=f"Process failed: {str(e)}",
+            request_id=payload.request_id
+        )
+
 # ===================================================================
 # Endpoints
 # ===================================================================
@@ -335,78 +422,14 @@ async def identify_speakers(payload: IdentifyRequest):
     Identifies speaker based on probe anchor ID.
     Search Scope: All 'enroll' data + 'probe' data from current session_id.
     """
-    if not service:
-        return JSONResponse(status_code=500, content={"error": "Service not initialized."})
-    
-    try:
-        target_chroma_id = None
-        anchor_id = payload.probe.anchor_entry_id
-        
-        for entity in payload.probe.entities:
-            if entity.id == anchor_id:
-                target_chroma_id = entity.collection_db_entry_id
-                break
-        
-        if not target_chroma_id:
-            return IdentifyResponse(
-                matches=[], timestamp=datetime.utcnow().isoformat(),
-                success=False, message="Anchor entity ID not found in entities list."
-            )
+    return await _process_identification_request(payload, probe_only=False)
 
-        # Pass session_id to logic layer for filtering
-        raw_results = service.identify_by_id(
-            query_ids=[target_chroma_id],
-            top_k=payload.max_results,
-            session_id=payload.session_id
-        )
-        
-        iami_matches = []
-        current_time_str = datetime.utcnow().isoformat()
-
-        if raw_results and len(raw_results) > 0:
-            matches_data = raw_results[0]["matches"]
-            
-            for match in matches_data:
-                chroma_meta = match.get("metadata", {})
-                converted_attrs = map_attributes_to_iami_format(chroma_meta)
-                
-                candidate = Entry(
-                    id=str(uuid.uuid4()), 
-                    collection="natural_person",
-                    attributes=converted_attrs,
-                    relationships=[],
-                    collection_db_entry_id=match["chroma_id"],
-                    enrollment_timestamp=current_time_str,
-                    session_id=payload.session_id,
-                    case_id=payload.case_id,
-                    group_id=chroma_meta.get("user_id", "unknown")
-                )
-                
-                match_type = chroma_meta.get("data_type", "unknown")
-                reason_text = f"Matched speaker {chroma_meta.get('user_id')} ({match_type}) with score {match['score']:.4f}"
-                
-                iami_matches.append(MatchResult(
-                    final_score=match["score"],
-                    candidate_entry=candidate,
-                    reasoning=[reason_text]
-                ))
-
-        return IdentifyResponse(
-            matches=iami_matches,
-            debug_info={"queried_chroma_id": target_chroma_id},
-            case_id=payload.case_id,
-            session_id=payload.session_id,
-            request_id=payload.request_id,
-            timestamp=current_time_str,
-            success=True,
-            message="Identification completed successfully."
-        )
-
-    except Exception as e:
-        return IdentifyResponse(
-            matches=[],
-            timestamp=datetime.utcnow().isoformat(),
-            success=False,
-            message=f"Identification failed: {str(e)}",
-            request_id=payload.request_id
-        )
+# --- 4. Resolve Endpoint (Filtered Search: Probe Only) ---
+@app.post("/speaker-ID/resolve", response_model=IdentifyResponse, tags=["Core Functionality"])
+async def resolve_speakers(payload: IdentifyRequest):
+    """
+    Performs Speaker Resolution (Diarization/Clustering helper).
+    Search Scope: STRICTLY 'probe' data from the current session_id.
+    Used to find other segments in the same conversation belonging to this speaker.
+    """
+    return await _process_identification_request(payload, probe_only=True)

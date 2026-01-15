@@ -167,10 +167,13 @@ class _Identification_Service:
 
         return all_extracted_attributes
 
-    def identify_by_id(self, query_ids: List[str], top_k: int = 5, session_id: str = None) -> List[Dict[str, Any]]:
+    def identify_by_id(self, query_ids: List[str], top_k: int = 5, session_id: str = None, probe_only: bool = False) -> List[Dict[str, Any]]:
         """
         Retrieves embeddings for query_ids and finds closest matches using filtered search.
-        For each embedding, se search against the 'enrolled' data and 'probe' data with same session_id
+        
+        Parameters:
+        - probe_only (bool): If True, restricts search strictly to 'probe' data within the current session_id. (for resolution)
+                             If False, searches 'enroll' data AND 'probe' data within the current session_id. (for identification)
         """
         if not query_ids:
             return []
@@ -186,18 +189,31 @@ class _Identification_Service:
                 return []
 
             # 2. Construct the ChromaDB Filter
-            # Match 'enroll' OR ('probe' AND same session)
-            where_filter = {
-                "$or": [
-                    {"data_type": "enroll"},
-                    {
-                        "$and": [
-                            {"data_type": "probe"},
-                            {"session_id": session_id if session_id else "none"}
-                        ]
-                    }
-                ]
-            }
+            if probe_only:
+                # STRICT RESOLUTION: Probe data in THIS session only
+                if not session_id:
+                    print("Error: session_id is required for probe-only resolution.")
+                    return []
+                
+                where_filter = {
+                    "$and": [
+                        {"data_type": "probe"},
+                        {"session_id": session_id}
+                    ]
+                }
+            else:
+                # HYBRID IDENTIFICATION: Enroll data OR (Probe data in THIS session)
+                where_filter = {
+                    "$or": [
+                        {"data_type": "enroll"},
+                        {
+                            "$and": [
+                                {"data_type": "probe"},
+                                {"session_id": session_id if session_id else "none"}
+                            ]
+                        }
+                    ]
+                }
 
             # 3. Query with Filter
             query_results = self._collection.query(
@@ -224,14 +240,9 @@ class _Identification_Service:
                     for res_id, res_meta, res_dist in zip(found_ids, found_metas, found_dists):
                         # Filter out self-match
                         if res_id != query_id:
-                            # OLD (Euclidean)
-                            # score = 1.0 / (1.0 + res_dist)
-
-                            # NEW (Cosine)
-                            # Chroma returns Cosine Distance (0 to 2). We want Similarity (1 to -1, clipped to 0-1).
-                            # Similarity = 1 - Distance
+                            # Convert Distance to Similarity
                             score = 1.0 - res_dist
-                            score = max(0.0, score) # Clip negative scores if any
+                            score = max(0.0, score)
                             
                             filtered_matches.append({
                                 "chroma_id": res_id,
