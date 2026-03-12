@@ -18,8 +18,9 @@ from pydantic import BaseModel
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
-from identification_service import Identification_Service #for Docker
-#from .identification_service import Identification_Service #for local test
+from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
+#from identification_service import Identification_Service #for Docker
+from .identification_service import Identification_Service #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  
@@ -141,6 +142,8 @@ TITANET_MODEL_DIR = "./embedding_model"
 TITANET_MODEL_NAME = "titanet_large"
 WHISPER_MODEL_DIR = "./whisper_model"
 WHISPER_MODEL_NAME = "openai/whisper-tiny"
+GENDER_MODEL_DIR = "./gender_model"
+GENDER_MODEL_NAME = "prithivMLmods/Common-Voice-Gender-Detection"
 CHROMA_CLIENT_PATH = "./enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings"
 
@@ -171,11 +174,26 @@ except OSError:
     whisper_model.to(DEVICE)
 whisper_model.eval()
 
-# 3. Instantiate Service
+# 3. Load Gender Model
+try:
+    os.makedirs(GENDER_MODEL_DIR, exist_ok=True)
+    gender_processor = Wav2Vec2FeatureExtractor.from_pretrained(GENDER_MODEL_DIR)
+    gender_model = Wav2Vec2ForSequenceClassification.from_pretrained(GENDER_MODEL_DIR).to(DEVICE)
+except OSError:
+    gender_processor = Wav2Vec2FeatureExtractor.from_pretrained(GENDER_MODEL_NAME)
+    gender_model = Wav2Vec2ForSequenceClassification.from_pretrained(GENDER_MODEL_NAME)
+    gender_processor.save_pretrained(GENDER_MODEL_DIR)
+    gender_model.save_pretrained(GENDER_MODEL_DIR)
+    gender_model.to(DEVICE)
+gender_model.eval()
+
+# 4. Instantiate Service
 service = Identification_Service(
     embedding_model=titanet_model,
     language_processor=whisper_processor,
     language_model=whisper_model,
+    gender_processor=gender_processor,
+    gender_model=gender_model,
     device=DEVICE,
     chroma_client=CHROMA_CLIENT_PATH,
     collection_name=COLLECTION_NAME
@@ -195,19 +213,19 @@ def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribu
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="language", data_type="string"),
             values=[internal_attributes["language"]],
-            confidences=[0.9]
+            confidences=[internal_attributes.get("language_confidence", 1.0)]
         ))
     if "gender" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="gender", data_type="string"),
             values=[internal_attributes["gender"]],
-            confidences=[0.5]
+            confidences=[internal_attributes.get("gender_confidence", 1.0)]
         ))
     if "age" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="age", data_type="string"),
             values=[internal_attributes["age"]],
-            confidences=[0.5]
+            confidences=[internal_attributes.get("age_confidence", 1.0)]
         ))
     return iami_attributes
 

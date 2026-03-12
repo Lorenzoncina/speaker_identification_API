@@ -42,6 +42,8 @@ class _Identification_Service:
     _embedding_model = None
     _language_model = None
     _language_processor = None
+    _gender_model = None
+    _gender_processor = None
     _device = None
 
     # ChromaDB client and collection
@@ -65,7 +67,7 @@ class _Identification_Service:
             embeddings = embedding if i==0 else torch.cat([embeddings, embedding])    
         return embeddings
     
-    def extract_audio_attributes(self, audio_path: str) -> Dict[str, str]:
+    def extract_audio_attributes(self, audio_path: str) -> Dict[str, Any]:
         """
         Extracts language from an audio file using Whisper.
         Gender and age are placeholders for future implementation.
@@ -74,7 +76,11 @@ class _Identification_Service:
             waveform, sr = librosa.load(audio_path, sr=16000, mono=True)
         except Exception as e:
             print(f"Failed to load audio file {audio_path}: {e}")
-            return {"gender": "unavailable", "language": "error", "age": "unavailable"}
+            return {
+                "gender": "unavailable", "gender_confidence": 0.0,
+                "language": "error", "language_confidence": 0.0,
+                "age": "unavailable", "age_confidence": 0.0
+            }
 
         # --- Language Identification with Whisper ---
         try:
@@ -94,15 +100,48 @@ class _Identification_Service:
             # The predicted language token is the first token in the output sequence.
             language_token_id = predicted_ids[0][0].item() 
             language = self._language_processor.decode(language_token_id).strip('<|>')
+            language_confidence = 0.9 # Hardcoded here until you extract Whisper's actual logits
 
         except Exception as e:
             print(f"Language identification failed for {audio_path}: {e}")
             language = "error"
+            language_confidence = 0.0
+
+        # --- 2. Gender Classification with Wav2Vec2 ---
+        try:
+            gender_inputs = self._gender_processor(
+                waveform,
+                sampling_rate=16000,
+                return_tensors="pt",
+                padding=True
+            )
+            input_values = gender_inputs.input_values.to(self._device)
+
+            with torch.no_grad():
+                gender_outputs = self._gender_model(input_values)
+                gender_logits = gender_outputs.logits
+                gender_probs = torch.nn.functional.softmax(gender_logits, dim=1).squeeze().tolist()
+            
+            # Map index to label (0: female, 1: male) and extract highest confidence
+            if gender_probs[0] > gender_probs[1]:
+                gender = "female"
+                gender_confidence = round(gender_probs[0], 3)
+            else:
+                gender = "male"
+                gender_confidence = round(gender_probs[1], 3)
+
+        except Exception as e:
+            print(f"Gender classification failed for {audio_path}: {e}")
+            gender = "error"
+            gender_confidence = 0.0
 
         return {
-            "gender": "unavailable", # Placeholder
+            "gender": gender,      
+            "gender_confidence": gender_confidence,     
             "language": language,
-            "age": "unavailable"      # Placeholder
+            "language_confidence": language_confidence,
+            "age": "unavailable",         # Placeholder
+            "age_confidence": 0.5         # Placeholder
         }
 
 
@@ -266,7 +305,7 @@ class _Identification_Service:
 
 
 
-def Identification_Service(embedding_model, language_processor, language_model, device, chroma_client, collection_name):
+def Identification_Service(embedding_model, language_processor, language_model, gender_processor, gender_model, device, chroma_client, collection_name):
     """
     Factory method for the singleton service.
     Accepts pre-loaded AI models and clients.
@@ -279,6 +318,8 @@ def Identification_Service(embedding_model, language_processor, language_model, 
         _Identification_Service._embedding_model = embedding_model
         _Identification_Service._language_processor = language_processor
         _Identification_Service._language_model = language_model
+        _Identification_Service._gender_processor = gender_processor
+        _Identification_Service._gender_model = gender_model
         
         # 2. Connect to ChromaDB
         _Identification_Service._chroma_client = PersistentClient(path=chroma_client)

@@ -107,7 +107,11 @@ if __name__ == "__main__":
                                 for attr in entry["attributes"]:
                                     name = attr.get("type", {}).get("name", "unknown")
                                     val = attr.get("values", ["N/A"])[0]
-                                    print(f"         - {name}: {val}")
+                                    conf = attr.get("confidences", [0.0])[0]
+                                    
+                                    # Format confidence to 3 decimal places if it's a float
+                                    conf_str = f"{conf:.3f}" if isinstance(conf, float) else conf
+                                    print(f"         - {name}: {val} (Confidence: {conf_str})")
                     else:
                         print(f"    Failed: {resp_json.get('message')}")
 
@@ -171,7 +175,11 @@ if __name__ == "__main__":
                                 for attr in entry["attributes"]:
                                     name = attr.get("type", {}).get("name", "unknown")
                                     val = attr.get("values", ["N/A"])[0]
-                                    print(f"         - {name}: {val}")
+                                    conf = attr.get("confidences", [0.0])[0]
+                                    
+                                    # Format confidence to 3 decimal places if it's a float
+                                    conf_str = f"{conf:.3f}" if isinstance(conf, float) else conf
+                                    print(f"         - {name}: {val} (Confidence: {conf_str})")
                     else:
                         print(f"    Failed: {resp_json.get('message')}")
 

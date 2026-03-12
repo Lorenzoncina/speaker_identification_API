@@ -1,5 +1,5 @@
 """
-This script is runned I build the image to download all the necessary models and save them in the image.
+This script is runned when image building time to download all the necessary models and save them in the image.
 
 The image will contain both code and models.
 Author: Lorenzo Concina
@@ -8,12 +8,15 @@ Date: 10/12/2025
 import os
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
+from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
 
 # Define paths matching your endpoints.py configuration
-TITANET_MODEL_DIR = "/app/embedding_model"
+TITANET_MODEL_DIR = "./embedding_model"
 TITANET_MODEL_NAME = "titanet_large"
-WHISPER_MODEL_DIR = "/app/whisper_model"
+WHISPER_MODEL_DIR = "./whisper_model"
 WHISPER_MODEL_NAME = "openai/whisper-tiny"
+GENDER_MODEL_DIR = "./gender_model"
+GENDER_MODEL_NAME = "prithivMLmods/Common-Voice-Gender-Detection"
 
 def download_and_save():
     print("--- Starting Model Download for Docker Image ---")
@@ -32,13 +35,20 @@ def download_and_save():
     # 2. Download & Save Whisper
     print(f"Downloading {WHISPER_MODEL_NAME}...")
     os.makedirs(WHISPER_MODEL_DIR, exist_ok=True)
-    
     processor = WhisperProcessor.from_pretrained(WHISPER_MODEL_NAME)
     model = WhisperForConditionalGeneration.from_pretrained(WHISPER_MODEL_NAME)
-    
     processor.save_pretrained(WHISPER_MODEL_DIR)
     model.save_pretrained(WHISPER_MODEL_DIR)
     print(f"Whisper saved to {WHISPER_MODEL_DIR}")
+
+    # 3. Download & Save Gender Model
+    print(f"Downloading {GENDER_MODEL_NAME}...")
+    os.makedirs(GENDER_MODEL_DIR, exist_ok=True)
+    gender_processor = Wav2Vec2FeatureExtractor.from_pretrained(GENDER_MODEL_NAME)
+    gender_model = Wav2Vec2ForSequenceClassification.from_pretrained(GENDER_MODEL_NAME)
+    gender_processor.save_pretrained(GENDER_MODEL_DIR)
+    gender_model.save_pretrained(GENDER_MODEL_DIR)
+    print(f"Gender model saved to {GENDER_MODEL_DIR}")
 
 if __name__ == "__main__":
     download_and_save()
