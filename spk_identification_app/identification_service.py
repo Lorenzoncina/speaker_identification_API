@@ -91,16 +91,22 @@ class _Identification_Service:
                 [[self._language_model.config.decoder_start_token_id]]
             ).to(self._device)
 
-            predicted_ids = self._language_model.generate(
+            outputs = self._language_model.generate(
                 input_features,
                 decoder_input_ids=decoder_input_ids,
-                max_new_tokens=2 
+                max_new_tokens=1, # We only need the very first token (the language tag)
+                output_scores=True,
+                return_dict_in_generate=True
             )
 
-            # The predicted language token is the first token in the output sequence.
-            language_token_id = predicted_ids[0][0].item() 
+            # The predicted language token is the last token in the sequence (index -1)
+            language_token_id = outputs.sequences[0][-1].item() 
             language = self._language_processor.decode(language_token_id).strip('<|>')
-            language_confidence = 0.9 # Hardcoded here until you extract Whisper's actual logits
+            
+            # Extract logits for the first generated token, apply softmax, and get the probability
+            logits = outputs.scores[0]
+            probs = torch.nn.functional.softmax(logits, dim=-1)
+            language_confidence = round(probs[0, language_token_id].item(), 3)
 
         except Exception as e:
             print(f"Language identification failed for {audio_path}: {e}")
