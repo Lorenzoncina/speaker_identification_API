@@ -19,8 +19,8 @@ from pydantic import BaseModel
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
-#from identification_service import Identification_Service #for Docker
-from .identification_service import Identification_Service #for local test
+from identification_service import Identification_Service, AgeProbe #for Docker
+#from .identification_service import Identification_Service, AgeProbe #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  
@@ -144,6 +144,9 @@ WHISPER_MODEL_DIR = "./whisper_model"
 WHISPER_MODEL_NAME = "openai/whisper-tiny"
 GENDER_MODEL_DIR = "./gender_model"
 GENDER_MODEL_NAME = "prithivMLmods/Common-Voice-Gender-Detection"
+AGE_MODEL_DIR = "./age_model"
+AGE_MODEL_NAME = "age_probe.pt"
+
 CHROMA_CLIENT_PATH = "./enrolled_data/chroma"
 COLLECTION_NAME = "speaker_embeddings"
 
@@ -187,13 +190,26 @@ except OSError:
     gender_model.to(DEVICE)
 gender_model.eval()
 
-# 4. Instantiate Service
+# 4. Load Age extimation Model
+try:
+    # input_dim=384 for Whisper-Tiny, num_classes=4 for the 4 age bins
+    age_model = AgeProbe(input_dim=384, num_classes=4) 
+    age_weights_path = os.path.join(AGE_MODEL_DIR, AGE_MODEL_NAME)
+    age_model.load_state_dict(torch.load(age_weights_path, map_location=DEVICE))
+    age_model.to(DEVICE).eval()
+    print(f"Age model loaded successfully from {age_weights_path}")
+except Exception as e:
+    print(f"Failed to load Age model: {e}")
+    age_model = None
+
+# 5. Instantiate Service
 service = Identification_Service(
     embedding_model=titanet_model,
     language_processor=whisper_processor,
     language_model=whisper_model,
     gender_processor=gender_processor,
     gender_model=gender_model,
+    age_model=age_model,
     device=DEVICE,
     chroma_client=CHROMA_CLIENT_PATH,
     collection_name=COLLECTION_NAME

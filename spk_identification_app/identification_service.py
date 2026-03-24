@@ -32,6 +32,25 @@ from chromadb.config import Settings
 from chromadb.utils.embedding_functions import EmbeddingFunction
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 
+
+class AgeProbe(torch.nn.Module):
+    def __init__(self, input_dim: int, num_classes: int, pool_type: str = "mean", dropout: float = 0.2):
+        super().__init__()
+        self.pool_type = pool_type
+        # Simplified for inference: focusing on 'mean' as it's common for Stage E
+        self.classifier = torch.nn.Sequential(
+            torch.nn.LayerNorm(input_dim),
+            torch.nn.Linear(input_dim, 512),
+            torch.nn.GELU(),
+            torch.nn.Dropout(dropout),
+            torch.nn.Linear(512, num_classes),
+        )
+
+    def forward(self, x: torch.Tensor):
+        # x is (B, T, D) -> Mean pool over Time
+        pooled = x.mean(dim=1) 
+        return self.classifier(pooled)
+
 class _Identification_Service:
     """
     This class wrap all functionalitites of the identification system
@@ -43,6 +62,8 @@ class _Identification_Service:
     _language_model = None
     _language_processor = None
     _gender_model = None
+    _age_model = None
+    _age_bins = ["0-19", "20-39", "40-59", "60+"]
     _gender_processor = None
     _device = None
 
@@ -82,36 +103,55 @@ class _Identification_Service:
                 "age": "unavailable", "age_confidence": 0.0
             }
 
-        # --- Language Identification with Whisper ---
+        # --- 1. Whisper-based Features (Age & Language) ---
         try:
             inputs = self._language_processor(waveform, sampling_rate=16000, return_tensors="pt")
             input_features = inputs.input_features.to(self._device)
 
-            decoder_input_ids = torch.tensor(
-                [[self._language_model.config.decoder_start_token_id]]
-            ).to(self._device)
+            # --- 1a. Age Estimation  ---
+            if self._age_model is not None:
+                try:
+                    with torch.no_grad():
+                        encoder_outputs = self._language_model.get_encoder()(input_features)
+                        hidden_states = encoder_outputs.last_hidden_state # (1, T, 384)
+                        
+                        age_logits = self._age_model(hidden_states)
+                        age_probs = torch.nn.functional.softmax(age_logits, dim=-1)
+                        age_idx = torch.argmax(age_probs, dim=-1).item()
+                        
+                        age_label = self._age_bins[age_idx]
+                        age_confidence = round(age_probs[0, age_idx].item(), 3)
+                except Exception as age_e:
+                    print(f"Age estimation inference failed for {audio_path}: {age_e}")
+            else:
+                print(f"Age model is not initialized. Skipping age estimation for {audio_path}.")
 
-            outputs = self._language_model.generate(
-                input_features,
-                decoder_input_ids=decoder_input_ids,
-                max_new_tokens=1, # We only need the very first token (the language tag)
-                output_scores=True,
-                return_dict_in_generate=True
-            )
+            # --- 1b. Language Identification ---
+            try:
+                with torch.no_grad():
+                    decoder_input_ids = torch.tensor(
+                        [[self._language_model.config.decoder_start_token_id]]
+                    ).to(self._device)
 
-            # The predicted language token is the last token in the sequence (index -1)
-            language_token_id = outputs.sequences[0][-1].item() 
-            language = self._language_processor.decode(language_token_id).strip('<|>')
-            
-            # Extract logits for the first generated token, apply softmax, and get the probability
-            logits = outputs.scores[0]
-            probs = torch.nn.functional.softmax(logits, dim=-1)
-            language_confidence = round(probs[0, language_token_id].item(), 3)
+                    outputs = self._language_model.generate(
+                        input_features,
+                        decoder_input_ids=decoder_input_ids,
+                        max_new_tokens=1,
+                        output_scores=True,
+                        return_dict_in_generate=True
+                    )
 
-        except Exception as e:
-            print(f"Language identification failed for {audio_path}: {e}")
-            language = "error"
-            language_confidence = 0.0
+                    language_token_id = outputs.sequences[0][-1].item() 
+                    language = self._language_processor.decode(language_token_id).strip('<|>')
+                    
+                    logits = outputs.scores[0]
+                    probs = torch.nn.functional.softmax(logits, dim=-1)
+                    language_confidence = round(probs[0, language_token_id].item(), 3)
+            except Exception as lang_e:
+                print(f"Language generation failed for {audio_path}: {lang_e}")
+
+        except Exception as whisper_e:
+            print(f"Whisper processing block failed for {audio_path}: {whisper_e}")
 
         # --- 2. Gender Classification with Wav2Vec2 ---
         try:
@@ -146,8 +186,8 @@ class _Identification_Service:
             "gender_confidence": gender_confidence,     
             "language": language,
             "language_confidence": language_confidence,
-            "age": "unavailable",         # Placeholder
-            "age_confidence": 0.5         # Placeholder
+            "age": age_label,        
+            "age_confidence": age_confidence        
         }
 
 
@@ -311,7 +351,7 @@ class _Identification_Service:
 
 
 
-def Identification_Service(embedding_model, language_processor, language_model, gender_processor, gender_model, device, chroma_client, collection_name):
+def Identification_Service(embedding_model, language_processor, language_model, gender_processor, gender_model, age_model, device, chroma_client, collection_name):
     """
     Factory method for the singleton service.
     Accepts pre-loaded AI models and clients.
@@ -325,6 +365,7 @@ def Identification_Service(embedding_model, language_processor, language_model, 
         _Identification_Service._language_processor = language_processor
         _Identification_Service._language_model = language_model
         _Identification_Service._gender_processor = gender_processor
+        _Identification_Service._age_model = age_model
         _Identification_Service._gender_model = gender_model
         
         # 2. Connect to ChromaDB

@@ -17,6 +17,7 @@ WHISPER_MODEL_DIR = "./whisper_model"
 WHISPER_MODEL_NAME = "openai/whisper-tiny"
 GENDER_MODEL_DIR = "./gender_model"
 GENDER_MODEL_NAME = "prithivMLmods/Common-Voice-Gender-Detection"
+AGE_MODEL_DIR = "./age_model"
 
 def download_and_save():
     print("--- Starting Model Download for Docker Image ---")
@@ -49,6 +50,11 @@ def download_and_save():
     gender_processor.save_pretrained(GENDER_MODEL_DIR)
     gender_model.save_pretrained(GENDER_MODEL_DIR)
     print(f"Gender model saved to {GENDER_MODEL_DIR}")
+
+    # --- Prepare Age Model Directory ---
+    print(f"Preparing directory for custom Age Model at {AGE_MODEL_DIR}...")
+    os.makedirs(AGE_MODEL_DIR, exist_ok=True)
+    # NOTE: Since this is a custom model, the 'age_probe.pt' file must be present in the local folder during 'docker build'.
 
 if __name__ == "__main__":
     download_and_save()

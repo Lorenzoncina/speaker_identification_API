@@ -20,6 +20,7 @@ RUN pip3 install --no-cache-dir --upgrade pip && \
 # 3. Download Models (Cached Layer)
 # We copy the script and run it so models are saved into the image filesystem
 COPY download_models.py /app/
+COPY age_model/age_probe.pt /app/age_model/
 RUN python3 download_models.py
 
 # 4. Copy Application Code

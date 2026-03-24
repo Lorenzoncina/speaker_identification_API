@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir -r requirements-cuda13.txt
 
 # 3. Download Models
 COPY download_models.py /app/
+COPY age_model/age_probe.pt /app/age_model/
 RUN python download_models.py
 
 # 4. Copy Application Code
