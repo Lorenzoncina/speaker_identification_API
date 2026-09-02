@@ -23,9 +23,11 @@ It relies on pre-loaded models passed via the factory function `Identification_S
 Author: Lorenzo Concina
 Date: 08/07/2025
 """
+import os
 import uuid
 import torch
 import librosa
+from datetime import datetime
 from typing import Dict, List, Any, Optional
 from chromadb import Client, PersistentClient
 from chromadb.config import Settings
@@ -190,7 +192,8 @@ class _Identification_Service:
         }
 
 
-    def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str, case_id: str = None) -> Dict:
+    def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str, case_id: str = None,
+                           request_id: str = None, original_filenames: Dict[str, str] = None) -> Dict:
         """
         Computes embeddings and saves them to ChromaDB with specific metadata tags.
         Returns the attributes AND the generated ChromaDB ID for each file.
@@ -199,6 +202,13 @@ class _Identification_Service:
         Parameters:
         - data_type: "enroll" or "probe"
         - session_id: The session context (crucial for probes)
+        - request_id: Identifies the API call that produced these entries. Stored in the metadata so that
+                      the entries can be retrieved later via get_entries_by_request_id().
+        - original_filenames: Optional map { temp_path -> original uploaded filename }. The temp path is
+                              deleted at the end of the request, so the original name is kept as well.
+
+        The IAMI response ids (entry_id) and the extraction timestamp are generated here and persisted in
+        the metadata, so a later retrieval by request_id can rebuild the exact same response.
         """
         all_extracted_attributes = {}
         #iterate on each user
@@ -221,13 +231,24 @@ class _Identification_Service:
                 for i, wav_path in enumerate(wavlist):
                     attributes = self.extract_audio_attributes(wav_path)
                     current_id = generated_ids[i]
-                    
+
+                    # Id of the IAMI response object and extraction time: persisted so that a retrieval
+                    # by request_id returns entries identical to the ones returned by the original call.
+                    entry_id = str(uuid.uuid4())
+                    enrollment_timestamp = datetime.utcnow().isoformat()
+                    original_filename = (original_filenames or {}).get(wav_path, os.path.basename(wav_path))
+
+                    # ChromaDB rejects None metadata values, so optional fields fall back to an empty string
                     metadata = {
                         "user_id": user_id,       # a unique UUID (The "Speaker Label")
                         "audio_file": wav_path, 
+                        "original_filename": original_filename,
                         "data_type": data_type,
-                        "session_id": session_id,
-                        "case_id": case_id,       
+                        "session_id": session_id or "",
+                        "case_id": case_id or "",
+                        "request_id": request_id or "",
+                        "entry_id": entry_id,
+                        "enrollment_timestamp": enrollment_timestamp,
                         **attributes
                     }
                     metadatas.append(metadata)
@@ -235,6 +256,8 @@ class _Identification_Service:
                     user_attributes_list.append({
                         "id": current_id,    
                         "filepath": wav_path, 
+                        "entry_id": entry_id,
+                        "enrollment_timestamp": enrollment_timestamp,
                         "attributes": attributes
                     })
                 
@@ -250,6 +273,37 @@ class _Identification_Service:
                 print(f"Failed to process user {user_id}: {e}")
 
         return all_extracted_attributes
+
+    def get_entries_by_request_id(self, request_id: str) -> List[Dict[str, Any]]:
+        """
+        Retrieves every entry previously stored in the Chroma collection for a given request_id.
+        Both 'enroll' and 'probe' entries are returned, since a request_id identifies one single API call.
+
+        Parameters:
+        - request_id: The request_id sent in the request_data payload of the extraction endpoints.
+
+        Returns a list of { "id": <chroma_id>, "metadata": <stored metadata> }, ordered by extraction time.
+        An empty list means no entry was stored under that request_id.
+        Exceptions are propagated so the caller can tell a database failure from an unknown request_id.
+        """
+        if not request_id:
+            return []
+
+        results = self._collection.get(
+            where={"request_id": request_id},
+            include=["metadatas"]
+        )
+
+        found_ids = results.get("ids") or []
+        found_metas = results.get("metadatas") or []
+
+        entries = [
+            {"id": chroma_id, "metadata": meta or {}}
+            for chroma_id, meta in zip(found_ids, found_metas)
+        ]
+        # Chroma does not guarantee insertion order: sort so the response is deterministic
+        entries.sort(key=lambda e: e["metadata"].get("enrollment_timestamp", ""))
+        return entries
 
     def identify_by_id(self, query_ids: List[str], top_k: int = 5, session_id: str = None, probe_only: bool = False) -> List[Dict[str, Any]]:
         """

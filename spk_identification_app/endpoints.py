@@ -246,6 +246,24 @@ def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribu
     return iami_attributes
 
 
+def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
+    """
+    Rebuilds an IAMI Entry from a record previously stored in the Chroma collection.
+    entry_id and enrollment_timestamp are read back from the metadata, so the Entry is identical to
+    the one returned when the audio was first processed (older records without them get fresh values).
+    """
+    return Entry(
+        id=metadata.get("entry_id") or str(uuid.uuid4()),
+        collection="natural_person",
+        attributes=map_attributes_to_iami_format(metadata),
+        collection_db_entry_id=chroma_id,           # The ChromaDB Vector ID
+        enrollment_timestamp=metadata.get("enrollment_timestamp") or datetime.utcnow().isoformat(),
+        session_id=metadata.get("session_id") or None,
+        case_id=metadata.get("case_id") or None,
+        group_id=metadata.get("user_id")
+    )
+
+
 async def _process_audio_extraction(audios: List[UploadFile], request_data: str, data_type: str) -> IamiExtractionResponse:
     """
     Internal helper to process audio files for both Enroll and Probe endpoints.
@@ -267,6 +285,7 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             user_audio_path_map = {}
+            original_filenames = {}   # { temp path -> uploaded filename }, the temp dir dies with the request
             
             for audio_file in audios:
                 #1. Generate a unique "Speaker ID" for this specific file
@@ -280,13 +299,18 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
 
                 # 3. Create the mapping: { UniqueID -> [File Path] }
                 user_audio_path_map[unique_speaker_id] = [temp_path]
+                original_filenames[temp_path] = safe_filename
             
-            # --- CALL SERVICE WITH data_type AND session_id ---
+            # --- CALL SERVICE WITH data_type, session_id AND request_id ---
+            # request_id is stored in the Chroma metadata so these entries can be retrieved later
+            # by GET /speaker-ID/extract_attributes/{request_id}
             extraction_results = service.extract_attributes(
                 user_audios_map=user_audio_path_map,
                 data_type=data_type,
                 session_id=req_model.session_id,
-                case_id=req_model.case_id
+                case_id=req_model.case_id,
+                request_id=req_model.request_id,
+                original_filenames=original_filenames
             )
             
             current_time_str = datetime.utcnow().isoformat()
@@ -296,11 +320,11 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
                     converted_attrs = map_attributes_to_iami_format(result_item["attributes"])
                     
                     entry = Entry(
-                        id=str(uuid.uuid4()),         # Unique ID for this API response object
+                        id=result_item["entry_id"],   # Also saved in Chroma, so retrieval returns the same id
                         collection="natural_person",
                         attributes=converted_attrs,
                         collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
-                        enrollment_timestamp=current_time_str,
+                        enrollment_timestamp=result_item["enrollment_timestamp"],
                         session_id=req_model.session_id,
                         case_id=req_model.case_id,
                         group_id=assigned_user_id 
@@ -470,7 +494,61 @@ async def extract_attributes_probe(
     """
     return await _process_audio_extraction(audios, request_data, data_type="probe")
 
-# --- 3. Identify Endpoint (Filtered Search) ---
+# --- 3. Endpoint to RETRIEVE a previous extraction by request_id ---
+@app.get("/speaker-ID/extract_attributes/{request_id}", response_model=IamiExtractionResponse, tags=["Core Functionality"])
+async def get_extraction_by_request_id(request_id: str):
+    """
+    Retrieves the attributes previously computed and stored by extract_attributes / extract_attributes_probe
+    for a given request_id, without reprocessing any audio.
+    Returns the same response as the original extraction call ('enroll' and 'probe' entries alike).
+    """
+    if not service:
+        return JSONResponse(status_code=500, content={"error": "Service not initialized."})
+
+    current_time_str = datetime.utcnow().isoformat()
+
+    try:
+        stored_entries = service.get_entries_by_request_id(request_id)
+    except Exception as e:
+        return IamiExtractionResponse(
+            entries=[],
+            timestamp=current_time_str,
+            success=False,
+            message=f"Retrieval failed: {str(e)}",
+            request_id=request_id
+        )
+
+    if not stored_entries:
+        not_found = IamiExtractionResponse(
+            entries=[],
+            timestamp=current_time_str,
+            success=False,
+            message=f"No stored entry found for request_id '{request_id}'.",
+            request_id=request_id
+        )
+        return JSONResponse(status_code=404, content=not_found.model_dump())
+
+    entries_output = [
+        build_entry_from_metadata(item["id"], item["metadata"])
+        for item in stored_entries
+    ]
+
+    # case_id / session_id are identical across the entries of one call: take them from the first one
+    first_meta = stored_entries[0]["metadata"]
+    data_types = sorted({item["metadata"].get("data_type", "unknown") for item in stored_entries})
+
+    return IamiExtractionResponse(
+        entries=entries_output,
+        debug_info={"retrieved_entries": len(entries_output), "type": ",".join(data_types), "source": "chroma_storage"},
+        case_id=first_meta.get("case_id") or None,
+        session_id=first_meta.get("session_id") or None,
+        request_id=request_id,
+        timestamp=current_time_str,
+        success=True,
+        message=f"Retrieved {len(entries_output)} previously extracted entries for request_id '{request_id}'."
+    )
+
+# --- 4. Identify Endpoint (Filtered Search) ---
 @app.post("/speaker-ID/identify", response_model=IdentifyResponse, tags=["Core Functionality"])
 async def identify_speakers(payload: IdentifyRequest):
     """
@@ -479,7 +557,7 @@ async def identify_speakers(payload: IdentifyRequest):
     """
     return await _process_identification_request(payload, probe_only=False)
 
-# --- 4. Resolve Endpoint (Filtered Search: Probe Only) ---
+# --- 5. Resolve Endpoint (Filtered Search: Probe Only) ---
 @app.post("/speaker-ID/resolve", response_model=IdentifyResponse, tags=["Core Functionality"])
 async def resolve_speakers(payload: IdentifyRequest):
     """
