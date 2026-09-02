@@ -19,8 +19,8 @@ from pydantic import BaseModel
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
-from identification_service import Identification_Service, AgeProbe #for Docker
-#from .identification_service import Identification_Service, AgeProbe #for local test
+#from identification_service import Identification_Service, AgeProbe #for Docker
+from .identification_service import Identification_Service, AgeProbe #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  

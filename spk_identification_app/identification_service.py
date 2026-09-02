@@ -91,7 +91,6 @@ class _Identification_Service:
     def extract_audio_attributes(self, audio_path: str) -> Dict[str, Any]:
         """
         Extracts language from an audio file using Whisper.
-        Gender and age are placeholders for future implementation.
         """
         try:
             waveform, sr = librosa.load(audio_path, sr=16000, mono=True)
@@ -195,7 +194,7 @@ class _Identification_Service:
         """
         Computes embeddings and saves them to ChromaDB with specific metadata tags.
         Returns the attributes AND the generated ChromaDB ID for each file.
-        Attributes are currelty not saved in the Chroma collection metadata, just treturned.
+        Attributes are currelty saved in the Chroma collection metadata
         
         Parameters:
         - data_type: "enroll" or "probe"
@@ -264,7 +263,7 @@ class _Identification_Service:
             return []
             
         try:
-            # 1. Retrieve the embedding for the probe ID
+            # 1. Retrieve the embedding for the query ID
             record = self._collection.get(ids=query_ids, include=["embeddings"])
             embs_found = record.get('embeddings')
             
