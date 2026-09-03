@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import List, Dict, Any, Optional, Annotated
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
@@ -31,11 +31,22 @@ class AttributeType(BaseModel):
     entry_type: str = "natural_person"
     data_type: str = "string"
 
+class TimeInterval(BaseModel):
+    start_frame: int = 0
+    end_frame: int = -1          # -1 = to end of file
+    start: Optional[str] = None
+    end: Optional[str] = None
+
+class AudioSource(BaseModel):
+    media_id: str
+    media_type: str = "audio"
+    time_interval: TimeInterval = Field(default_factory=TimeInterval)
+
 class IamiAttribute(BaseModel):
     type: AttributeType
     values: List[Any]
     confidences: List[float] = [1.0]
-    source: Dict = {}
+    source: Optional[AudioSource] = None
     notes: str = ""
 
 class Relationship(BaseModel):
@@ -242,29 +253,52 @@ service = Identification_Service(
 # Helper Functions
 # ===================================================================
 
-def map_attributes_to_iami_format(internal_attributes: Dict) -> List[IamiAttribute]:
+def media_id_from_metadata(metadata: Dict) -> Optional[str]:
+    """
+    Returns the name of the audio file an entry was extracted from, as stored in the Chroma metadata.
+    Falls back to the temp path basename for records written before original_filename was persisted.
+    """
+    original_filename = metadata.get("original_filename")
+    if original_filename:
+        return original_filename
+
+    audio_file = metadata.get("audio_file")
+    return os.path.basename(audio_file) if audio_file else None
+
+
+def map_attributes_to_iami_format(internal_attributes: Dict, media_id: Optional[str] = None) -> List[IamiAttribute]:
     """
     Converts flat dictionary (from Chroma metadata) to IAMI format.
+
+    Parameters:
+    - media_id: Name of the audio file the attributes come from. Attached to every attribute as its
+                source. Left out (source stays None) when the media is unknown.
     """
+    # The whole file is analysed, so every attribute shares the same source
+    source = AudioSource(media_id=media_id) if media_id else None
+
     iami_attributes = []
     
     if "language" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="language", data_type="string"),
             values=[internal_attributes["language"]],
-            confidences=[internal_attributes.get("language_confidence", 1.0)]
+            confidences=[internal_attributes.get("language_confidence", 1.0)],
+            source=source
         ))
     if "gender" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="gender", data_type="string"),
             values=[internal_attributes["gender"]],
-            confidences=[internal_attributes.get("gender_confidence", 1.0)]
+            confidences=[internal_attributes.get("gender_confidence", 1.0)],
+            source=source
         ))
     if "age" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="age", data_type="string"),
             values=[internal_attributes["age"]],
-            confidences=[internal_attributes.get("age_confidence", 1.0)]
+            confidences=[internal_attributes.get("age_confidence", 1.0)],
+            source=source
         ))
     return iami_attributes
 
@@ -278,7 +312,7 @@ def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
     return Entry(
         id=metadata.get("entry_id") or str(uuid.uuid4()),
         collection="natural_person",
-        attributes=map_attributes_to_iami_format(metadata),
+        attributes=map_attributes_to_iami_format(metadata, media_id=media_id_from_metadata(metadata)),
         collection_db_entry_id=chroma_id,           # The ChromaDB Vector ID
         enrollment_timestamp=metadata.get("enrollment_timestamp") or datetime.utcnow().isoformat(),
         session_id=metadata.get("session_id") or None,
@@ -340,7 +374,10 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
             
             for assigned_user_id, results_list in extraction_results.items():
                 for result_item in results_list:
-                    converted_attrs = map_attributes_to_iami_format(result_item["attributes"])
+                    converted_attrs = map_attributes_to_iami_format(
+                        result_item["attributes"],
+                        media_id=result_item["original_filename"]
+                    )
                     
                     entry = Entry(
                         id=result_item["entry_id"],   # Also saved in Chroma, so retrieval returns the same id
@@ -414,7 +451,10 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
             
             for match in matches_data:
                 chroma_meta = match.get("metadata", {})
-                converted_attrs = map_attributes_to_iami_format(chroma_meta)
+                converted_attrs = map_attributes_to_iami_format(
+                    chroma_meta,
+                    media_id=media_id_from_metadata(chroma_meta)
+                )
                 
                 candidate = Entry(
                     id=str(uuid.uuid4()), 

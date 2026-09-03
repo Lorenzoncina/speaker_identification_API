@@ -257,6 +257,7 @@ class _Identification_Service:
                     user_attributes_list.append({
                         "id": current_id,    
                         "filepath": wav_path, 
+                        "original_filename": original_filename,
                         "entry_id": entry_id,
                         "enrollment_timestamp": enrollment_timestamp,
                         "attributes": attributes
