@@ -13,7 +13,8 @@ Key Components:
 - Titanet (EncDecSpeakerLabelModel): Computes speaker embeddings from audio waveforms.
 - Whisper (WhisperForConditionalGeneration): Used for language identification/transcription tasks.
 - ChromaDB: Vector database for storing embeddings with metadata (user_id, session_id, data_type).
-- extract_attributes: Processes audio files, extracts embeddings/attributes, and enrolls them in the DB.
+- extract_attributes: Processes audio files, extracts embeddings/attributes, and stores them in the DB.
+- promote_to_enrollment: Turns already stored 'probe' entries into permanent 'enroll' entries.
 - identify_by_id: Performs vector similarity search with specific filtering rules (Enroll vs Probe logic).
 
 Usage:
@@ -304,6 +305,65 @@ class _Identification_Service:
         # Chroma does not guarantee insertion order: sort so the response is deterministic
         entries.sort(key=lambda e: e["metadata"].get("enrollment_timestamp", ""))
         return entries
+
+    def promote_to_enrollment(self, ids: List[str]) -> Dict[str, List[str]]:
+        """
+        Promotes existing entries from data_type 'probe' to data_type 'enroll', without reprocessing audio.
+
+        Audio is always stored as 'probe' by the extraction endpoint, because the UI does not yet know
+        whether the user is going to run Identification, Resolution or Enrollment. This method is called
+        later, once the user commits to enrollment, to make those entries permanently searchable.
+
+        Parameters:
+        - ids: Entry ids to promote. Each one may be either the IAMI entry_id (the "id" field of the
+               extraction response) or the ChromaDB id (its "collection_db_entry_id").
+
+        Returns { "promoted": [...], "already_enrolled": [...], "not_found": [...] }, using the ids
+        exactly as they were passed in, so the caller can correlate the outcome with its own request.
+        """
+        outcome = {"promoted": [], "already_enrolled": [], "not_found": []}
+        if not ids:
+            return outcome
+
+        unique_ids = list(dict.fromkeys(ids))   # de-duplicate, keep the caller's order
+
+        # 1. Resolve the given ids against both identifiers, in two bulk lookups
+        resolved = {}   # { given id -> (chroma_id, metadata) }
+
+        by_entry_id = self._collection.get(where={"entry_id": {"$in": unique_ids}}, include=["metadatas"])
+        for chroma_id, meta in zip(by_entry_id.get("ids") or [], by_entry_id.get("metadatas") or []):
+            meta = meta or {}
+            resolved[meta.get("entry_id")] = (chroma_id, meta)
+
+        missing = [i for i in unique_ids if i not in resolved]
+        if missing:
+            by_chroma_id = self._collection.get(ids=missing, include=["metadatas"])
+            for chroma_id, meta in zip(by_chroma_id.get("ids") or [], by_chroma_id.get("metadatas") or []):
+                resolved[chroma_id] = (chroma_id, meta or {})
+
+        # 2. Collect the records that actually need an update
+        updates = {}    # { chroma_id -> new metadata }, keyed so the same record is written only once
+        for given_id in unique_ids:
+            if given_id not in resolved:
+                outcome["not_found"].append(given_id)
+                continue
+
+            chroma_id, metadata = resolved[given_id]
+            if metadata.get("data_type") == "enroll":
+                outcome["already_enrolled"].append(given_id)
+                continue
+
+            # Write the full metadata back: Chroma may merge or replace it depending on the version
+            new_metadata = dict(metadata)
+            new_metadata["data_type"] = "enroll"
+            updates[chroma_id] = new_metadata
+            outcome["promoted"].append(given_id)
+
+        # 3. Apply every promotion in a single call
+        if updates:
+            self._collection.update(ids=list(updates.keys()), metadatas=list(updates.values()))
+
+        return outcome
 
     def identify_by_id(self, query_ids: List[str], top_k: int = 5, session_id: str = None, probe_only: bool = False) -> List[Dict[str, Any]]:
         """

@@ -1,7 +1,7 @@
 """
 Script Name: client.py
 Description: Test script for the IAMI Compliant Speaker Identification API.
-Features: Explicit Enroll vs Probe tasks, Attribute Printing, Identify, and Resolve.
+Features: Attribute Extraction, Promotion to Enrollment, Retrieval by request_id, Identify, and Resolve.
 
 Date: 10/12/2025
 """
@@ -38,12 +38,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Client for the IAMI Speaker Identification API')
     
     parser.add_argument('--task', required=True, choices=[
-        'check_connection', 'extract_attributes', 'extract_attributes_probe', 'identify', 'resolve', 'list_users', 'delete_user_embeddings'
+        'check_connection', 'extract_attributes', 'promote_to_enrollment', 'retrieve_by_request_id',
+        'identify', 'resolve', 'list_users', 'delete_user_embeddings'
     ], help='Task to be performed.')
     
     parser.add_argument('--userid', required=False, help='User ID required for deleting a user.')
     parser.add_argument('--query_id', required=False, help='A specific ChromaDB ID to identify or resolve.')
     parser.add_argument('--session_id', required=False, help='The session ID context for the probe.')
+    parser.add_argument('--entry_ids', required=False, nargs='+', help='One or more entry ids to promote to enrollment.')
+    parser.add_argument('--request_id', required=False, help='The request_id of a previous extraction to retrieve.')
 
     args = parser.parse_args()
     
@@ -54,10 +57,10 @@ if __name__ == "__main__":
             print(response.json())
 
         # ==========================================
-        # TASK 1: EXTRACT ATTRIBUTES (ENROLL)
+        # TASK 1: EXTRACT ATTRIBUTES (single entry point, stored as 'probe')
         # ==========================================
         elif args.task == "extract_attributes":
-            print(f"\n--- Starting Enrollment from {IAMI_TEST_FILES_ENROLL} ---")
+            print(f"\n--- Starting Attribute Extraction from {IAMI_TEST_FILES_ENROLL} ---")
             files_map = collect_audio_files(IAMI_TEST_FILES_ENROLL)
             
             if not files_map:
@@ -101,6 +104,7 @@ if __name__ == "__main__":
                     if resp_json.get("success"):
                         print(f"    Success")
                         for entry in resp_json.get("entries", []):
+                            print(f"       Entry ID: {entry.get('id')}   (use it for promote_to_enrollment)")
                             print(f"       ID: {entry.get('collection_db_entry_id')}")
                             if entry.get("attributes"):
                                 print("       Attributes:")
@@ -119,72 +123,69 @@ if __name__ == "__main__":
                     for f in opened_files: f.close()
 
         # ==========================================
-        # TASK 2: EXTRACT ATTRIBUTES PROBE
+        # TASK 2: PROMOTE STORED ENTRIES TO ENROLLMENT
         # ==========================================
-        elif args.task == "extract_attributes_probe":
-            print(f"\n--- Starting Probe Extraction from {IAMI_TEST_FILES_PROBE} ---")
-            files_map = collect_audio_files(IAMI_TEST_FILES_PROBE)
-            
-            if not files_map:
-                print("No files found.")
+        elif args.task == "promote_to_enrollment":
+            if not args.entry_ids:
+                print(" Error: --entry_ids is required (one or more ids from an extract_attributes response).")
                 exit()
 
-            shared_session_id = str(uuid.uuid4())
-            print(f"ℹ  Using Shared Session ID: {shared_session_id}")
+            promote_payload = {
+                "ids": args.entry_ids,
+                "case_id": "manual_test",
+                "session_id": args.session_id,
+                "request_id": str(uuid.uuid4()),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "metadata": {}
+            }
 
-            for user_id, file_paths in files_map.items():
-                print(f"\n Uploading {len(file_paths)} files for User: {user_id}...")
+            print(f"\n--- Promoting {len(args.entry_ids)} entries to enrollment ---")
 
-                req_data_dict = {
-                    "case_id": user_id,
-                    "session_id": shared_session_id, 
-                    "request_id": str(uuid.uuid4()),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "return_debug_info": True
-                }
-                
-                # --- UPDATED MULTIPART PAYLOAD ---
-                multipart_payload = [
-                    ('request_data', (None, json.dumps(req_data_dict))), 
-                ]
-                
-                opened_files = []
-                try:
-                    for fpath in file_paths:
-                        f = open(fpath, "rb")
-                        opened_files.append(f)
-                        multipart_payload.append(('audios', (os.path.basename(fpath), f, 'audio/wav')))
+            response = requests.post(
+                f"{BASE_URL}/speaker-ID/promote_to_enrollment",
+                headers={"Content-Type": "application/json"},
+                data=json.dumps(promote_payload)
+            )
 
-                    response = requests.post(
-                        f"{BASE_URL}/speaker-ID/extract_attributes_probe",
-                        files=multipart_payload
-                    )
-                    
-                    if response.status_code != 200:
-                        print(f"❌ Error {response.status_code}: {response.text}")
-                        response.raise_for_status()
+            if response.status_code != 200:
+                print(f"❌ Error {response.status_code}: {response.text}")
+                response.raise_for_status()
 
-                    resp_json = response.json()
+            resp_json = response.json()
+            print(f"    {resp_json.get('message')}")
+            for label, key in (("Promoted", "promoted"), ("Already enrolled", "already_enrolled"), ("Not found", "not_found")):
+                for entry_id in resp_json.get(key, []):
+                    print(f"       {label}: {entry_id}")
 
-                    if resp_json.get("success"):
-                        print(f"    Success")
-                        for entry in resp_json.get("entries", []):
-                            print(f"       ID: {entry.get('collection_db_entry_id')}")
-                            if entry.get("attributes"):
-                                print("       Attributes:")
-                                for attr in entry["attributes"]:
-                                    name = attr.get("type", {}).get("name", "unknown")
-                                    val = attr.get("values", ["N/A"])[0]
-                                    conf = attr.get("confidences", [0.0])[0]
-                                    
-                                    # Format confidence to 3 decimal places if it's a float
-                                    conf_str = f"{conf:.3f}" if isinstance(conf, float) else conf
-                                    print(f"         - {name}: {val} (Confidence: {conf_str})")
-                    else:
-                        print(f"    Failed: {resp_json.get('message')}")
+        # ==========================================
+        # TASK 2b: RETRIEVE A PREVIOUS EXTRACTION
+        # ==========================================
+        elif args.task == "retrieve_by_request_id":
+            if not args.request_id:
+                print(" Error: --request_id is required.")
+                exit()
 
-                finally:
-                    for f in opened_files: f.close()
+            print(f"\n--- Retrieving entries for request_id {args.request_id} ---")
+            response = requests.get(f"{BASE_URL}/speaker-ID/extract_attributes/{args.request_id}")
+
+            resp_json = response.json()
+            if response.status_code == 404:
+                print(f"    {resp_json.get('message')}")
+            elif response.status_code != 200:
+                print(f"❌ Error {response.status_code}: {response.text}")
+                response.raise_for_status()
+            else:
+                print(f"    {resp_json.get('message')}")
+                for entry in resp_json.get("entries", []):
+                    print(f"       Entry ID: {entry.get('id')}")
+                    print(f"       ID: {entry.get('collection_db_entry_id')}")
+                    for attr in entry.get("attributes", []):
+                        name = attr.get("type", {}).get("name", "unknown")
+                        val = attr.get("values", ["N/A"])[0]
+                        conf = attr.get("confidences", [0.0])[0]
+                        conf_str = f"{conf:.3f}" if isinstance(conf, float) else conf
+                        print(f"         - {name}: {val} (Confidence: {conf_str})")
+                    print("-" * 30)
 
         # ==========================================
         # TASK 3: IDENTIFY

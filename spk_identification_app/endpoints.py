@@ -114,6 +114,29 @@ class IdentifyResponse(BaseModel):
     success: bool
     message: str
 
+# ===================================================================
+# IAMI Promotion Endpoint Models
+# ===================================================================
+
+class PromoteRequest(BaseModel):
+    ids: List[str]                          # entry ids ("id") or ChromaDB ids ("collection_db_entry_id")
+    case_id: Optional[str] = None
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    timestamp: Optional[str] = None
+    metadata: Optional[Dict] = None
+
+class PromoteResponse(BaseModel):
+    promoted: List[str] = []
+    already_enrolled: List[str] = []
+    not_found: List[str] = []
+    case_id: Optional[str] = None
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    timestamp: str
+    success: bool
+    message: str
+
 class UserIdPayload(BaseModel):
     user_id: str
 
@@ -463,7 +486,7 @@ async def delete_user_embeddings(payload: UserIdPayload):
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
-# --- 1. Endpoint for ENROLLMENT Data ---
+# --- 1. Single Endpoint for ALL uploaded audio ---
 @app.post("/speaker-ID/extract_attributes", response_model=IamiExtractionResponse, tags=["Core Functionality"])
 async def extract_attributes(
     audios: List[UploadFile] = File(...),
@@ -473,34 +496,23 @@ async def extract_attributes(
     )
 ):
     """
-    Extracts attributes for PERMANENT ENROLLMENT.
-    Stored with metadata: data_type='enroll'.
-    """
-    return await _process_audio_extraction(audios, request_data, data_type="enroll")
-
-# --- 2. Endpoint for PROBE Data ---
-@app.post("/speaker-ID/extract_attributes_probe", response_model=IamiExtractionResponse, tags=["Core Functionality"])
-async def extract_attributes_probe(
-    audios: List[UploadFile] = File(...),
-    request_data: str = Form(
-        DEFAULT_AUDIO_REQUEST_JSON, 
-        description="JSON string of the AudioRequestData model."
-    )
-):
-    """
-    Extracts attributes for SESSION PROBES.
-    Stored with metadata: data_type='probe'.
-    Only searchable within the same session_id.
+    Extracts attributes from the uploaded audio. This is the single entry point of the pipeline:
+    the client calls it first, whatever the user chooses afterwards (Identification, Resolution
+    or Enrollment).
+    Stored with metadata: data_type='probe', so the entries are immediately usable by /identify
+    and /resolve within the same session_id.
+    To turn them into permanent enrollment data, call /speaker-ID/promote_to_enrollment later.
     """
     return await _process_audio_extraction(audios, request_data, data_type="probe")
 
-# --- 3. Endpoint to RETRIEVE a previous extraction by request_id ---
+# --- 2. Endpoint to RETRIEVE a previous extraction by request_id ---
 @app.get("/speaker-ID/extract_attributes/{request_id}", response_model=IamiExtractionResponse, tags=["Core Functionality"])
 async def get_extraction_by_request_id(request_id: str):
     """
-    Retrieves the attributes previously computed and stored by extract_attributes / extract_attributes_probe
-    for a given request_id, without reprocessing any audio.
-    Returns the same response as the original extraction call ('enroll' and 'probe' entries alike).
+    Retrieves the attributes previously computed and stored by extract_attributes for a given
+    request_id, without reprocessing any audio.
+    Returns the same response as the original extraction call, whether the entries are still 'probe'
+    or have since been promoted to 'enroll'.
     """
     if not service:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
@@ -546,6 +558,66 @@ async def get_extraction_by_request_id(request_id: str):
         timestamp=current_time_str,
         success=True,
         message=f"Retrieved {len(entries_output)} previously extracted entries for request_id '{request_id}'."
+    )
+
+# --- 3. Endpoint to PROMOTE stored probe entries to enrollment ---
+@app.post("/speaker-ID/promote_to_enrollment", response_model=PromoteResponse, tags=["Core Functionality"])
+async def promote_to_enrollment(payload: PromoteRequest):
+    """
+    Promotes entries already stored in ChromaDB from data_type='probe' to data_type='enroll'.
+    Called once the user commits to enrollment, after extract_attributes has done the actual work.
+    No audio is uploaded and nothing is recomputed: only the stored metadata changes.
+
+    Each id in the list may be either the "id" of an extract_attributes response entry or its
+    "collection_db_entry_id". Ids that do not exist, and entries already enrolled, are reported back
+    instead of failing the whole request.
+    """
+    if not service:
+        return JSONResponse(status_code=500, content={"error": "Service not initialized."})
+
+    current_time_str = datetime.utcnow().isoformat()
+
+    if not payload.ids:
+        return PromoteResponse(
+            timestamp=current_time_str,
+            success=False,
+            message="No id provided: nothing to promote.",
+            case_id=payload.case_id,
+            session_id=payload.session_id,
+            request_id=payload.request_id
+        )
+
+    try:
+        outcome = service.promote_to_enrollment(payload.ids)
+    except Exception as e:
+        return PromoteResponse(
+            timestamp=current_time_str,
+            success=False,
+            message=f"Promotion failed: {str(e)}",
+            case_id=payload.case_id,
+            session_id=payload.session_id,
+            request_id=payload.request_id
+        )
+
+    promoted_count = len(outcome["promoted"])
+    total = len(payload.ids)
+    message = f"Promoted {promoted_count} of {total} entries to enrollment."
+    if outcome["already_enrolled"]:
+        message += f" {len(outcome['already_enrolled'])} already enrolled."
+    if outcome["not_found"]:
+        message += f" {len(outcome['not_found'])} not found."
+
+    return PromoteResponse(
+        promoted=outcome["promoted"],
+        already_enrolled=outcome["already_enrolled"],
+        not_found=outcome["not_found"],
+        case_id=payload.case_id,
+        session_id=payload.session_id,
+        request_id=payload.request_id,
+        timestamp=current_time_str,
+        # An unknown id is a client-side mistake, not a server failure: report it without failing the call
+        success=not outcome["not_found"],
+        message=message
     )
 
 # --- 4. Identify Endpoint (Filtered Search) ---
