@@ -7,9 +7,14 @@ Date: 10/12/2025
 import os
 import uuid
 import json
+import time
 import shutil
+import asyncio
 import tempfile
+import threading
 import torch
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Annotated
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
@@ -19,8 +24,8 @@ from pydantic import BaseModel, Field
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
-from identification_service import Identification_Service, AgeProbe #for Docker
-#from .identification_service import Identification_Service, AgeProbe #for local test
+#from identification_service import Identification_Service, AgeProbe #for Docker
+from .identification_service import Identification_Service, AgeProbe #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  
@@ -78,6 +83,9 @@ class AudioRequestData(BaseModel):
 class IamiExtractionResponse(BaseModel):
     entries: List[Entry]
     debug_info: Dict = {}
+    status: str = "complete"                 # "processing" | "complete" | "failed"
+    error: Optional[str] = None              # populated only when status == "failed"
+    progress: Optional[Dict] = None          # { processed_files, total_files, percent } while processing
     case_id: Optional[str] = None
     session_id: Optional[str] = None
     request_id: Optional[str] = None
@@ -166,11 +174,35 @@ DEFAULT_AUDIO_REQUEST_JSON = json.dumps({
     "return_debug_info": False
 }, indent=2)
 
+# Uploads for a running extraction job are staged in a temp directory with this prefix
+EXTRACTION_WORKDIR_PREFIX = "extraction_"
+
 # ===================================================================
 # FastAPI App & Model Loading
 # ===================================================================
 
-app = FastAPI(title="Speaker Identification API", version="2.2.0")
+def clear_orphaned_workdirs() -> None:
+    """
+    Removes extraction workdirs left behind by a previous process.
+
+    Jobs live in this process's memory, so any workdir present at startup belongs to a job that was
+    interrupted by a restart or a crash and can never be resumed. Audio uploads can be hundreds of MB,
+    so they would otherwise pile up. Safe because gunicorn_conf.py runs a single worker.
+    """
+    temp_root = tempfile.gettempdir()
+    for name in os.listdir(temp_root):
+        if name.startswith(EXTRACTION_WORKDIR_PREFIX):
+            shutil.rmtree(os.path.join(temp_root, name), ignore_errors=True)
+            print(f"Removed orphaned extraction workdir: {name}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    clear_orphaned_workdirs()
+    yield
+
+
+app = FastAPI(title="Speaker Identification API", version="2.2.0", lifespan=lifespan)
 
 TITANET_MODEL_DIR = "./embedding_model"
 TITANET_MODEL_NAME = "titanet_large"
@@ -250,6 +282,90 @@ service = Identification_Service(
 )
 
 # ===================================================================
+# Extraction Jobs (async processing + polling)
+# ===================================================================
+
+# How long POST /extract_attributes waits for a job before answering 202 and letting the client poll
+EXTRACTION_WAIT_SECONDS = float(os.environ.get("EXTRACTION_WAIT_SECONDS", "10"))
+
+# Finished jobs are kept in memory so they can still be polled, then removed
+JOB_RETENTION_SECONDS = float(os.environ.get("JOB_RETENTION_SECONDS", "3600"))
+MAX_FINISHED_JOBS = 500
+
+# Jobs live in this process only, which is safe because gunicorn_conf.py runs a single worker.
+# With more than one worker a POST and its polls could land on different processes: keep workers = 1.
+_jobs: Dict[str, Dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+
+# one extraction at a time: the models sit on a singledevice, parallel inference would only contend
+_extraction_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="extraction")
+
+
+def _evict_old_jobs() -> None:
+    """Drops finished jobs that are too old or too many. Caller must hold _jobs_lock."""
+    now = time.time()
+    finished = [(rid, job) for rid, job in _jobs.items() if job["status"] != "processing"]
+
+    for request_id, job in finished:
+        if now - job["finished_at"] > JOB_RETENTION_SECONDS:
+            del _jobs[request_id]
+
+    still_finished = sorted(
+        ((rid, job) for rid, job in _jobs.items() if job["status"] != "processing"),
+        key=lambda item: item[1]["finished_at"]
+    )
+    for request_id, _ in still_finished[:max(0, len(still_finished) - MAX_FINISHED_JOBS)]:
+        del _jobs[request_id]
+
+
+def _register_job(request_id: str, case_id: str = None, session_id: str = None,
+                  total_files: int = 0) -> None:
+    """
+    Reserves request_id for a new job. Raises HTTPException(409) if it is already taken, either by a
+    job in this process or by entries a previous run already stored in ChromaDB.
+
+    case_id/session_id are kept so that polling can echo them back, and progress starts at zero out of
+    total_files so a client polling a single long file still sees the denominator instead of null.
+    """
+    if service and service.get_entries_by_request_id(request_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"request_id '{request_id}' has already been used. Send a new one."
+        )
+
+    with _jobs_lock:
+        _evict_old_jobs()
+        if request_id in _jobs:
+            raise HTTPException(
+                status_code=409,
+                detail=f"request_id '{request_id}' has already been used. Send a new one."
+            )
+        _jobs[request_id] = {
+            "status": "processing",
+            "result": None,
+            "error": None,
+            "progress": {"processed_files": 0, "total_files": total_files, "percent": 0.0},
+            "case_id": case_id,
+            "session_id": session_id,
+            "created_at": time.time(),
+            "finished_at": None
+        }
+
+
+def _update_job(request_id: str, **changes) -> None:
+    with _jobs_lock:
+        job = _jobs.get(request_id)
+        if job:
+            job.update(changes)
+
+
+def _get_job(request_id: str) -> Optional[Dict[str, Any]]:
+    with _jobs_lock:
+        job = _jobs.get(request_id)
+        return dict(job) if job else None
+
+
+# ===================================================================
 # Helper Functions
 # ===================================================================
 
@@ -321,11 +437,129 @@ def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
     )
 
 
-async def _process_audio_extraction(audios: List[UploadFile], request_data: str, data_type: str) -> IamiExtractionResponse:
+def _run_extraction(req_model: AudioRequestData, audio_paths: Dict[str, List[str]],
+                    original_filenames: Dict[str, str], data_type: str,
+                    progress_callback=None) -> IamiExtractionResponse:
     """
-    Internal helper to process audio files for both Enroll and Probe endpoints.
-    Args:
-        data_type: 'enroll' or 'probe' - determines how data is tagged in ChromaDB.
+    Does the actual extraction. Blocking (librosa + torch), so it must never run on the event loop:
+    it is called from the extraction worker thread.
+    """
+    entries_output = []
+
+    # --- CALL SERVICE WITH data_type, session_id AND request_id ---
+    # request_id is stored in the Chroma metadata so these entries can be retrieved later
+    # by GET /speaker-ID/extract_attributes/{request_id}
+    extraction_results = service.extract_attributes(
+        user_audios_map=audio_paths,
+        data_type=data_type,
+        session_id=req_model.session_id,
+        case_id=req_model.case_id,
+        request_id=req_model.request_id,
+        original_filenames=original_filenames,
+        progress_callback=progress_callback
+    )
+
+    for assigned_user_id, results_list in extraction_results.items():
+        for result_item in results_list:
+            converted_attrs = map_attributes_to_iami_format(
+                result_item["attributes"],
+                media_id=result_item["original_filename"]
+            )
+
+            entry = Entry(
+                id=result_item["entry_id"],   # Also saved in Chroma, so retrieval returns the same id
+                collection="natural_person",
+                attributes=converted_attrs,
+                collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
+                enrollment_timestamp=result_item["enrollment_timestamp"],
+                session_id=req_model.session_id,
+                case_id=req_model.case_id,
+                group_id=assigned_user_id 
+            )
+            entries_output.append(entry)
+
+    return IamiExtractionResponse(
+        entries=entries_output,
+        debug_info={"processed_files": len(original_filenames), "type": data_type},
+        status="complete",
+        case_id=req_model.case_id,
+        session_id=req_model.session_id,
+        request_id=req_model.request_id,
+        timestamp=datetime.utcnow().isoformat(),
+        success=True,
+        message=f"Audio attributes extracted ({data_type}) successfully."
+    )
+
+
+def _extraction_worker(req_model: AudioRequestData, audio_paths: Dict[str, List[str]],
+                       original_filenames: Dict[str, str], data_type: str, workdir: str) -> None:
+    """
+    Runs one extraction job in the background thread and records its outcome in the job registry.
+    Never raises: a failure is stored as status='failed' so the client can read it when polling.
+    """
+    request_id = req_model.request_id
+
+    def report_progress(processed_files: int, total_files: int) -> None:
+        _update_job(request_id, progress={
+            "processed_files": processed_files,
+            "total_files": total_files,
+            "percent": round(100.0 * processed_files / total_files, 1) if total_files else 0.0
+        })
+
+    try:
+        result = _run_extraction(req_model, audio_paths, original_filenames, data_type, report_progress)
+        outcome = {"status": "complete", "result": result, "progress": None}
+    except Exception as e:
+        outcome = {"status": "failed", "error": str(e), "progress": None}
+        print(f"Extraction job {request_id} failed: {e}")
+
+    # The uploads outlive the HTTP request, so they are cleaned up here. This happens before the job is
+    # marked finished, so a client that sees 'complete' knows the temporary files are already gone.
+    shutil.rmtree(workdir, ignore_errors=True)
+
+    _update_job(request_id, finished_at=time.time(), **outcome)
+
+
+def _processing_response(req_model: AudioRequestData, job: Optional[Dict[str, Any]] = None) -> IamiExtractionResponse:
+    """Body returned with HTTP 202 while a job is still running."""
+    return IamiExtractionResponse(
+        entries=[],
+        debug_info={},
+        status="processing",
+        progress=(job or {}).get("progress"),
+        case_id=req_model.case_id,
+        session_id=req_model.session_id,
+        request_id=req_model.request_id,
+        timestamp=datetime.utcnow().isoformat(),
+        success=False,
+        message=f"Extraction still processing. Poll GET /speaker-ID/extract_attributes/{req_model.request_id}."
+    )
+
+
+def _failed_response(request_id: str, error: str, case_id: str = None,
+                     session_id: str = None) -> IamiExtractionResponse:
+    """Body returned with HTTP 200 for a job that finished in error."""
+    return IamiExtractionResponse(
+        entries=[],
+        debug_info={},
+        status="failed",
+        error=error,
+        case_id=case_id,
+        session_id=session_id,
+        request_id=request_id,
+        timestamp=datetime.utcnow().isoformat(),
+        success=False,
+        message=f"Extraction failed: {error}"
+    )
+
+
+async def _process_audio_extraction(audios: List[UploadFile], request_data: str, data_type: str) -> JSONResponse:
+    """
+    Accepts the upload, starts the extraction in the background and waits up to EXTRACTION_WAIT_SECONDS.
+
+    HTTP 200 if the job finished inside that window (full result),
+    HTTP 202 if it is still running (status='processing'), to be polled via
+    GET /speaker-ID/extract_attributes/{request_id}.
     """
     if not service:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
@@ -336,80 +570,60 @@ async def _process_audio_extraction(audios: List[UploadFile], request_data: str,
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Invalid JSON in request_data: {str(e)}")
 
+    # request_id is the job handle the client polls with, so it is mandatory and single use
+    if not req_model.request_id or not req_model.request_id.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="request_id is required: it identifies the job to poll with "
+                   "GET /speaker-ID/extract_attributes/{request_id}."
+        )
+    req_model.request_id = req_model.request_id.strip()
+    # raises 409 if the id was already used
+    _register_job(req_model.request_id, req_model.case_id, req_model.session_id, len(audios))
 
-    entries_output = []
-    
+    # Copy the uploads somewhere that outlives this request: the worker reads them after we answer,
+    # and UploadFile is closed as soon as the response is sent
+    workdir = tempfile.mkdtemp(prefix=EXTRACTION_WORKDIR_PREFIX)
+    audio_paths = {}
+    original_filenames = {}   # { saved path -> uploaded filename }
+
     try:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            user_audio_path_map = {}
-            original_filenames = {}   # { temp path -> uploaded filename }, the temp dir dies with the request
-            
-            for audio_file in audios:
-                #1. Generate a unique "Speaker ID" for this specific file
-                unique_speaker_id = str(uuid.uuid4())
+        for audio_file in audios:
+            #1. Generate a unique "Speaker ID" for this specific file
+            unique_speaker_id = str(uuid.uuid4())
 
-                # 2. Save file to temp
-                safe_filename = os.path.basename(audio_file.filename)
-                temp_path = os.path.join(tmpdir, safe_filename)
-                with open(temp_path, "wb") as buffer:
-                    shutil.copyfileobj(audio_file.file, buffer)
+            # 2. Save file to the job directory
+            safe_filename = os.path.basename(audio_file.filename)
+            saved_path = os.path.join(workdir, f"{unique_speaker_id}_{safe_filename}")
+            with open(saved_path, "wb") as buffer:
+                buffer.write(await audio_file.read())
 
-                # 3. Create the mapping: { UniqueID -> [File Path] }
-                user_audio_path_map[unique_speaker_id] = [temp_path]
-                original_filenames[temp_path] = safe_filename
-            
-            # --- CALL SERVICE WITH data_type, session_id AND request_id ---
-            # request_id is stored in the Chroma metadata so these entries can be retrieved later
-            # by GET /speaker-ID/extract_attributes/{request_id}
-            extraction_results = service.extract_attributes(
-                user_audios_map=user_audio_path_map,
-                data_type=data_type,
-                session_id=req_model.session_id,
-                case_id=req_model.case_id,
-                request_id=req_model.request_id,
-                original_filenames=original_filenames
-            )
-            
-            current_time_str = datetime.utcnow().isoformat()
-            
-            for assigned_user_id, results_list in extraction_results.items():
-                for result_item in results_list:
-                    converted_attrs = map_attributes_to_iami_format(
-                        result_item["attributes"],
-                        media_id=result_item["original_filename"]
-                    )
-                    
-                    entry = Entry(
-                        id=result_item["entry_id"],   # Also saved in Chroma, so retrieval returns the same id
-                        collection="natural_person",
-                        attributes=converted_attrs,
-                        collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
-                        enrollment_timestamp=result_item["enrollment_timestamp"],
-                        session_id=req_model.session_id,
-                        case_id=req_model.case_id,
-                        group_id=assigned_user_id 
-                    )
-                    entries_output.append(entry)
-
-        return IamiExtractionResponse(
-            entries=entries_output,
-            debug_info={"processed_files": len(audios), "type": data_type},
-            case_id=req_model.case_id,
-            session_id=req_model.session_id,
-            request_id=req_model.request_id,
-            timestamp=datetime.utcnow().isoformat(),
-            success=True,
-            message=f"Audio attributes extracted ({data_type}) successfully."
-        )
-
+            # 3. Create the mapping: { UniqueID -> [File Path] }
+            audio_paths[unique_speaker_id] = [saved_path]
+            original_filenames[saved_path] = safe_filename
     except Exception as e:
-        return IamiExtractionResponse(
-            entries=[],
-            timestamp=datetime.utcnow().isoformat(),
-            success=False,
-            message=f"Processing failed: {str(e)}",
-            request_id=req_model.request_id
-        )
+        shutil.rmtree(workdir, ignore_errors=True)
+        _update_job(req_model.request_id, status="failed", error=str(e), finished_at=time.time())
+        failed = _failed_response(req_model.request_id, f"Could not read the uploaded audio: {e}",
+                                  req_model.case_id, req_model.session_id)
+        return JSONResponse(status_code=200, content=failed.model_dump())
+
+    # 4. Hand the blocking work to the extraction thread and wait only for a while
+    future = _extraction_executor.submit(
+        _extraction_worker, req_model, audio_paths, original_filenames, data_type, workdir
+    )
+    # asyncio.wait leaves the job running on timeout (unlike wait_for, which would cancel a queued one)
+    await asyncio.wait([asyncio.wrap_future(future)], timeout=EXTRACTION_WAIT_SECONDS)
+
+    job = _get_job(req_model.request_id)
+    if job and job["status"] == "complete":
+        return JSONResponse(status_code=200, content=job["result"].model_dump())
+    if job and job["status"] == "failed":
+        failed = _failed_response(req_model.request_id, job["error"], req_model.case_id, req_model.session_id)
+        return JSONResponse(status_code=200, content=failed.model_dump())
+
+    return JSONResponse(status_code=202, content=_processing_response(req_model, job).model_dump())
+
 
 async def _process_identification_request(payload: IdentifyRequest, probe_only: bool) -> IdentifyResponse:
     """
@@ -527,18 +741,34 @@ async def delete_user_embeddings(payload: UserIdPayload):
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 # --- 1. Single Endpoint for ALL uploaded audio ---
-@app.post("/speaker-ID/extract_attributes", response_model=IamiExtractionResponse, tags=["Core Functionality"])
+@app.post(
+    "/speaker-ID/extract_attributes",
+    response_model=IamiExtractionResponse,
+    tags=["Core Functionality"],
+    responses={
+        202: {"description": "Still processing: poll GET /speaker-ID/extract_attributes/{request_id}"},
+        409: {"description": "The request_id has already been used"},
+        422: {"description": "request_id missing, or request_data is not valid JSON"},
+    }
+)
 async def extract_attributes(
     audios: List[UploadFile] = File(...),
     request_data: str = Form(
         DEFAULT_AUDIO_REQUEST_JSON, 
-        description="JSON string of the AudioRequestData model."
+        description="JSON string of the AudioRequestData model. request_id is REQUIRED and single use."
     )
 ):
     """
     Extracts attributes from the uploaded audio. This is the single entry point of the pipeline:
     the client calls it first, whatever the user chooses afterwards (Identification, Resolution
     or Enrollment).
+
+    Waits up to EXTRACTION_WAIT_SECONDS for the job to finish (HTTP 200 with the full result); a slow
+    job keeps running in the background and the call returns HTTP 202 with status='processing', to be
+    polled via GET /speaker-ID/extract_attributes/{request_id}.
+
+    request_id identifies the job: it is required, and reusing one returns HTTP 409.
+
     Stored with metadata: data_type='probe', so the entries are immediately usable by /identify
     and /resolve within the same session_id.
     To turn them into permanent enrollment data, call /speaker-ID/promote_to_enrollment later.
@@ -546,24 +776,59 @@ async def extract_attributes(
     return await _process_audio_extraction(audios, request_data, data_type="probe")
 
 # --- 2. Endpoint to RETRIEVE a previous extraction by request_id ---
-@app.get("/speaker-ID/extract_attributes/{request_id}", response_model=IamiExtractionResponse, tags=["Core Functionality"])
+@app.get(
+    "/speaker-ID/extract_attributes/{request_id}",
+    response_model=IamiExtractionResponse,
+    tags=["Core Functionality"],
+    responses={
+        202: {"description": "The extraction job is still processing"},
+        404: {"description": "Unknown request_id"},
+    }
+)
 async def get_extraction_by_request_id(request_id: str):
     """
-    Retrieves the attributes previously computed and stored by extract_attributes for a given
-    request_id, without reprocessing any audio.
-    Returns the same response as the original extraction call, whether the entries are still 'probe'
-    or have since been promoted to 'enroll'.
+    Returns the audio extraction job state: HTTP 202 while status is 'processing', HTTP 200 once
+    'complete' or 'failed', HTTP 404 if the request_id is unknown.
+
+    A completed job is answered from the job registry; once that has been evicted the entries are
+    rebuilt from ChromaDB, so extractions from earlier runs stay retrievable. No audio is reprocessed.
     """
     if not service:
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
 
     current_time_str = datetime.utcnow().isoformat()
 
+    # 1. Only a job this process is running can report 'processing' or 'failed'
+    job = _get_job(request_id)
+    if job:
+        if job["status"] == "processing":
+            processing = IamiExtractionResponse(
+                entries=[],
+                debug_info={},
+                status="processing",
+                progress=job.get("progress"),
+                case_id=job.get("case_id"),
+                session_id=job.get("session_id"),
+                request_id=request_id,
+                timestamp=current_time_str,
+                success=False,
+                message="Extraction still processing."
+            )
+            return JSONResponse(status_code=202, content=processing.model_dump())
+
+        if job["status"] == "failed":
+            failed = _failed_response(request_id, job["error"])
+            return JSONResponse(status_code=200, content=failed.model_dump())
+
+    # 2. A finished job is answered from Chroma rather than from the cached response, so the entries
+    #    reflect what happened since (a promotion to enrollment, for instance)
     try:
         stored_entries = service.get_entries_by_request_id(request_id)
     except Exception as e:
         return IamiExtractionResponse(
             entries=[],
+            status="failed",
+            error=str(e),
             timestamp=current_time_str,
             success=False,
             message=f"Retrieval failed: {str(e)}",
@@ -571,8 +836,14 @@ async def get_extraction_by_request_id(request_id: str):
         )
 
     if not stored_entries:
+        # The job ran but stored nothing (every file failed): answer with the result it produced
+        if job and job["status"] == "complete":
+            return JSONResponse(status_code=200, content=job["result"].model_dump())
+
         not_found = IamiExtractionResponse(
             entries=[],
+            status="failed",
+            error="unknown request_id",
             timestamp=current_time_str,
             success=False,
             message=f"No stored entry found for request_id '{request_id}'.",
@@ -592,6 +863,7 @@ async def get_extraction_by_request_id(request_id: str):
     return IamiExtractionResponse(
         entries=entries_output,
         debug_info={"retrieved_entries": len(entries_output), "type": ",".join(data_types), "source": "chroma_storage"},
+        status="complete",
         case_id=first_meta.get("case_id") or None,
         session_id=first_meta.get("session_id") or None,
         request_id=request_id,

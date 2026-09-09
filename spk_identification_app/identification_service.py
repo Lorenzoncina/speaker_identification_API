@@ -29,7 +29,7 @@ import uuid
 import torch
 import librosa
 from datetime import datetime
-from typing import Dict, List, Any, Optional
+from typing import Callable, Dict, List, Any, Optional
 from chromadb import Client, PersistentClient
 from chromadb.config import Settings
 from chromadb.utils.embedding_functions import EmbeddingFunction
@@ -194,7 +194,8 @@ class _Identification_Service:
 
 
     def extract_attributes(self, user_audios_map: Dict[str, List[str]], data_type: str, session_id: str, case_id: str = None,
-                           request_id: str = None, original_filenames: Dict[str, str] = None) -> Dict:
+                           request_id: str = None, original_filenames: Dict[str, str] = None,
+                           progress_callback: Optional[Callable[[int, int], None]] = None) -> Dict:
         """
         Computes embeddings and saves them to ChromaDB with specific metadata tags.
         Returns the attributes AND the generated ChromaDB ID for each file.
@@ -207,11 +208,16 @@ class _Identification_Service:
                       the entries can be retrieved later via get_entries_by_request_id().
         - original_filenames: Optional map { temp_path -> original uploaded filename }. The temp path is
                               deleted at the end of the request, so the original name is kept as well.
+        - progress_callback: Optional f(processed_files, total_files), called after each file is analysed.
+                             Used by the extraction endpoint to report progress while a job runs.
 
         The IAMI response ids (entry_id) and the extraction timestamp are generated here and persisted in
         the metadata, so a later retrieval by request_id can rebuild the exact same response.
         """
         all_extracted_attributes = {}
+        total_files = sum(len(wavlist) for wavlist in user_audios_map.values())
+        processed_files = 0
+
         #iterate on each user
         for user_id, wavlist in user_audios_map.items():
             if not wavlist: continue
@@ -232,6 +238,10 @@ class _Identification_Service:
                 for i, wav_path in enumerate(wavlist):
                     attributes = self.extract_audio_attributes(wav_path)
                     current_id = generated_ids[i]
+
+                    processed_files += 1
+                    if progress_callback:
+                        progress_callback(processed_files, total_files)
 
                     # Id of the IAMI response object and extraction time: persisted so that a retrieval
                     # by request_id returns entries identical to the ones returned by the original call.

@@ -7,6 +7,7 @@ Date: 10/12/2025
 """
 import os
 import json
+import time
 import argparse
 import requests
 import uuid
@@ -33,6 +34,32 @@ def collect_audio_files(root_dir):
     except FileNotFoundError:
         print(f"Warning: Directory not found at {root_dir}")
     return dict(user_audio_map)
+
+def poll_extraction(request_id, timeout=600, interval=2.0):
+    """
+    Polls GET /speaker-ID/extract_attributes/{request_id} until the job leaves the 'processing' state.
+    The extraction endpoint answers 202 when a job outlives EXTRACTION_WAIT_SECONDS.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        response = requests.get(f"{BASE_URL}/speaker-ID/extract_attributes/{request_id}")
+
+        if response.status_code == 202:
+            progress = response.json().get("progress") or {}
+            if progress:
+                print(f"       processing {progress.get('processed_files')}/{progress.get('total_files')}"
+                      f" ({progress.get('percent')}%)")
+            time.sleep(interval)
+            continue
+
+        if response.status_code != 200:
+            print(f"❌ Error {response.status_code}: {response.text}")
+            response.raise_for_status()
+
+        return response.json()
+
+    raise TimeoutError(f"Extraction {request_id} did not finish within {timeout}s")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Client for the IAMI Speaker Identification API')
@@ -94,12 +121,20 @@ if __name__ == "__main__":
                         f"{BASE_URL}/speaker-ID/extract_attributes",
                         files=multipart_payload
                     )
-                    
-                    if response.status_code != 200:
-                        print(f"❌ Error {response.status_code}: {response.text}")
-                        response.raise_for_status()
 
-                    resp_json = response.json()
+                    if response.status_code == 202:
+                        # Slow job: it keeps running in the background, poll it until it is done
+                        print(f"    Accepted (202), polling {req_data_dict['request_id']}...")
+                        resp_json = poll_extraction(req_data_dict["request_id"])
+                    else:
+                        if response.status_code != 200:
+                            print(f"❌ Error {response.status_code}: {response.text}")
+                            response.raise_for_status()
+                        resp_json = response.json()
+
+                    if resp_json.get("status") == "failed":
+                        print(f"    Failed: {resp_json.get('error')}")
+                        continue
 
                     if resp_json.get("success"):
                         print(f"    Success")
@@ -169,7 +204,11 @@ if __name__ == "__main__":
             response = requests.get(f"{BASE_URL}/speaker-ID/extract_attributes/{args.request_id}")
 
             resp_json = response.json()
-            if response.status_code == 404:
+            if response.status_code == 202:
+                progress = resp_json.get("progress") or {}
+                print(f"    Still processing {progress.get('processed_files', '?')}/"
+                      f"{progress.get('total_files', '?')} files. Poll again in a moment.")
+            elif response.status_code == 404:
                 print(f"    {resp_json.get('message')}")
             elif response.status_code != 200:
                 print(f"❌ Error {response.status_code}: {response.text}")
