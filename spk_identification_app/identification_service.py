@@ -94,15 +94,20 @@ class _Identification_Service:
     def extract_audio_attributes(self, audio_path: str) -> Dict[str, Any]:
         """
         Extracts language from an audio file using Whisper.
+        Also reports duration_seconds: the whole file is analysed, so the attributes returned here
+        describe the interval 0 -> duration, which the API exposes as the attribute source time_interval.
+        A duration of 0.0 means it could not be determined.
         """
         try:
             waveform, sr = librosa.load(audio_path, sr=16000, mono=True)
+            duration_seconds = round(len(waveform) / float(sr), 3) if sr else 0.0
         except Exception as e:
             print(f"Failed to load audio file {audio_path}: {e}")
             return {
                 "gender": "unavailable", "gender_confidence": 0.0,
                 "language": "error", "language_confidence": 0.0,
-                "age": "unavailable", "age_confidence": 0.0
+                "age": "unavailable", "age_confidence": 0.0,
+                "duration_seconds": 0.0
             }
 
         # --- 1. Whisper-based Features (Age & Language) ---
@@ -189,7 +194,8 @@ class _Identification_Service:
             "language": language,
             "language_confidence": language_confidence,
             "age": age_label,        
-            "age_confidence": age_confidence        
+            "age_confidence": age_confidence,
+            "duration_seconds": duration_seconds        
         }
 
 

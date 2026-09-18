@@ -249,7 +249,7 @@ if __name__ == "__main__":
                         {
                             "id": anchor_uuid,
                             "collection_db_entry_id": args.query_id,
-                            "collection": "natural_person",
+                            "collection": "voice_recording",
                             "attributes": []
                         }
                     ]
@@ -316,7 +316,7 @@ if __name__ == "__main__":
                         {
                             "id": anchor_uuid,
                             "collection_db_entry_id": args.query_id,
-                            "collection": "natural_person",
+                            "collection": "voice_recording",
                             "attributes": []
                         }
                     ]

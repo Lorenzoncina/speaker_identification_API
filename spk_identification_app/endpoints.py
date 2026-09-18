@@ -24,8 +24,8 @@ from pydantic import BaseModel, Field
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
-#from identification_service import Identification_Service, AgeProbe #for Docker
-from .identification_service import Identification_Service, AgeProbe #for local test
+from identification_service import Identification_Service, AgeProbe #for Docker
+#from .identification_service import Identification_Service, AgeProbe #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  
@@ -33,7 +33,7 @@ from .identification_service import Identification_Service, AgeProbe #for local 
 
 class AttributeType(BaseModel):
     name: str
-    entry_type: str = "natural_person"
+    entry_type: str = "voice_recording"
     data_type: str = "string"
 
 class TimeInterval(BaseModel):
@@ -62,7 +62,9 @@ class Relationship(BaseModel):
 
 class Entry(BaseModel):
     id: str
-    collection: str = "natural_person"
+    # These entries describe an audio recording, so the IAMI collection is voice_recording:
+    # language / gender / age are attributes of the recording, not of a natural_person
+    collection: str = "voice_recording"
     attributes: List[IamiAttribute]
     relationships: List[Relationship] = []
     collection_db_entry_id: Optional[str] = None
@@ -369,6 +371,34 @@ def _get_job(request_id: str) -> Optional[Dict[str, Any]]:
 # Helper Functions
 # ===================================================================
 
+def seconds_to_timecode(total_seconds: float) -> str:
+    """
+    Formats a number of seconds as HH:MM:SS, the format the IAMI clients expect in time_interval.
+    Truncated to whole seconds, so a 12.5s file ends at "00:00:12".
+    """
+    whole_seconds = int(total_seconds)
+    hours, remainder = divmod(whole_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def build_audio_source(media_id: str, duration_seconds: Optional[float]) -> AudioSource:
+    """
+    Builds the source of an attribute: which media it came from, and which part of it.
+    The whole file is analysed, so the interval spans 00:00:00 -> duration. When the duration is
+    unknown (an audio file that could not be read, or an entry stored before it was recorded),
+    start and end are left null rather than invented.
+    """
+    time_interval = TimeInterval()
+    if duration_seconds:
+        time_interval = TimeInterval(
+            start=seconds_to_timecode(0),
+            end=seconds_to_timecode(duration_seconds)
+        )
+
+    return AudioSource(media_id=media_id, time_interval=time_interval)
+
+
 def media_id_from_metadata(metadata: Dict) -> Optional[str]:
     """
     Returns the name of the audio file an entry was extracted from, as stored in the Chroma metadata.
@@ -390,8 +420,8 @@ def map_attributes_to_iami_format(internal_attributes: Dict, media_id: Optional[
     - media_id: Name of the audio file the attributes come from. Attached to every attribute as its
                 source. Left out (source stays None) when the media is unknown.
     """
-    # The whole file is analysed, so every attribute shares the same source
-    source = AudioSource(media_id=media_id) if media_id else None
+    # The whole file is analysed, so every attribute shares the same source and time interval
+    source = build_audio_source(media_id, internal_attributes.get("duration_seconds")) if media_id else None
 
     iami_attributes = []
     
@@ -427,7 +457,7 @@ def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
     """
     return Entry(
         id=metadata.get("entry_id") or str(uuid.uuid4()),
-        collection="natural_person",
+        collection="voice_recording",
         attributes=map_attributes_to_iami_format(metadata, media_id=media_id_from_metadata(metadata)),
         collection_db_entry_id=chroma_id,           # The ChromaDB Vector ID
         enrollment_timestamp=metadata.get("enrollment_timestamp") or datetime.utcnow().isoformat(),
@@ -468,7 +498,7 @@ def _run_extraction(req_model: AudioRequestData, audio_paths: Dict[str, List[str
 
             entry = Entry(
                 id=result_item["entry_id"],   # Also saved in Chroma, so retrieval returns the same id
-                collection="natural_person",
+                collection="voice_recording",
                 attributes=converted_attrs,
                 collection_db_entry_id=result_item["id"], # The ChromaDB Vector ID
                 enrollment_timestamp=result_item["enrollment_timestamp"],
@@ -672,7 +702,7 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
                 
                 candidate = Entry(
                     id=str(uuid.uuid4()), 
-                    collection="natural_person",
+                    collection="voice_recording",
                     attributes=converted_attrs,
                     relationships=[],
                     collection_db_entry_id=match["chroma_id"],
