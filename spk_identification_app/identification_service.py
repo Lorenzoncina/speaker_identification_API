@@ -15,6 +15,7 @@ Key Components:
 - ChromaDB: Vector database for storing embeddings with metadata (user_id, session_id, data_type).
 - extract_attributes: Processes audio files, extracts embeddings/attributes, and stores them in the DB.
 - promote_to_enrollment: Turns already stored 'probe' entries into permanent 'enroll' entries.
+- find_entries / delete_entries: List or remove stored records, used by the User Management endpoints.
 - identify_by_id: Performs vector similarity search with specific filtering rules (Enroll vs Probe logic).
 
 Usage:
@@ -293,6 +294,21 @@ class _Identification_Service:
 
         return all_extracted_attributes
 
+    def find_entries(self, where: Optional[Dict] = None) -> List[Dict[str, Any]]:
+        """
+        Returns the stored records matching a Chroma metadata filter, or all of them when no filter
+        is given, as [{ "id": <chroma_id>, "metadata": <stored metadata> }, ...] ordered by extraction
+        time. Chroma does not guarantee insertion order, so the sort keeps responses deterministic.
+        """
+        results = self._collection.get(where=where or None, include=["metadatas"])
+
+        entries = [
+            {"id": chroma_id, "metadata": meta or {}}
+            for chroma_id, meta in zip(results.get("ids") or [], results.get("metadatas") or [])
+        ]
+        entries.sort(key=lambda e: e["metadata"].get("enrollment_timestamp", ""))
+        return entries
+
     def get_entries_by_request_id(self, request_id: str) -> List[Dict[str, Any]]:
         """
         Retrieves every entry previously stored in the Chroma collection for a given request_id.
@@ -308,21 +324,19 @@ class _Identification_Service:
         if not request_id:
             return []
 
-        results = self._collection.get(
-            where={"request_id": request_id},
-            include=["metadatas"]
-        )
+        return self.find_entries({"request_id": request_id})
 
-        found_ids = results.get("ids") or []
-        found_metas = results.get("metadatas") or []
+    def delete_entries(self, chroma_ids: List[str]) -> List[str]:
+        """
+        Removes the given ChromaDB records, embeddings and metadata alike. This cannot be undone.
+        Returns the ids that were deleted.
+        """
+        if not chroma_ids:
+            return []
 
-        entries = [
-            {"id": chroma_id, "metadata": meta or {}}
-            for chroma_id, meta in zip(found_ids, found_metas)
-        ]
-        # Chroma does not guarantee insertion order: sort so the response is deterministic
-        entries.sort(key=lambda e: e["metadata"].get("enrollment_timestamp", ""))
-        return entries
+        unique_ids = list(dict.fromkeys(chroma_ids))
+        self._collection.delete(ids=unique_ids)
+        return unique_ids
 
     def resolve_entries(self, ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """

@@ -158,8 +158,29 @@ class PromoteResponse(BaseModel):
     success: bool
     message: str
 
-class UserIdPayload(BaseModel):
-    user_id: str
+# ===================================================================
+# User Management Endpoint Models
+# ===================================================================
+
+class StoredEntry(BaseModel):
+    user_id: Optional[str] = None       # internal speaker label, what /user/delete removes
+    media_id: Optional[str] = None      # the audio file the entry was extracted from
+    data_type: str = "probe"            # "probe" or "enroll"
+
+class UsersResponse(BaseModel):
+    users: List[StoredEntry] = []
+
+class DeleteRequest(BaseModel):
+    """Exactly one of these identifies what to delete."""
+    user_id: Optional[str] = None       # every entry carrying this internal speaker label
+    ids: Optional[List[str]] = None     # entry ids ("id") or ChromaDB ids ("collection_db_entry_id")
+    request_id: Optional[str] = None    # every entry produced by one extraction call
+
+class DeleteResponse(BaseModel):
+    deleted: List[str] = []             # ChromaDB ids actually removed
+    not_found: List[str] = []           # ids that matched nothing
+    status: str
+    message: str
 
 
 # ===================================================================
@@ -765,20 +786,81 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
 def read_root():
     return {"message": "Service is running"}
 
-@app.get("/speaker-ID/users", tags=["User Management"])
+@app.get("/speaker-ID/users", response_model=UsersResponse, tags=["User Management"])
 async def list_users():
+    """
+    Lists what is stored, one row per entry: the internal speaker label, the audio file it came from
+    and whether it is a probe or enrolled data. media_id makes the rows readable, so a row can be
+    picked and passed to /speaker-ID/user/delete.
+    """
     try:
-        results = service._collection.get(include=["metadatas"])
-        user_ids = sorted(list(set(meta["user_id"] for meta in results["metadatas"])))
-        return {"users": user_ids}
+        rows = [
+            StoredEntry(
+                user_id=item["metadata"].get("user_id"),
+                media_id=media_id_from_metadata(item["metadata"]),
+                data_type=item["metadata"].get("data_type", "unknown")
+            )
+            for item in service.find_entries()
+        ]
+        # Enrolled data first, then by file name, so the listing reads the same way every time
+        rows.sort(key=lambda r: (r.data_type != "enroll", r.media_id or "", r.user_id or ""))
+        return UsersResponse(users=rows)
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
-@app.delete("/speaker-ID/user/delete", tags=["User Management"])
-async def delete_user_embeddings(payload: UserIdPayload):
+@app.delete("/speaker-ID/user/delete", response_model=DeleteResponse, tags=["User Management"])
+async def delete_user_embeddings(payload: DeleteRequest):
+    """
+    Permanently removes stored entries, embeddings and metadata alike. This cannot be undone.
+
+    Provide exactly one of:
+    - user_id: every entry carrying that internal speaker label (as listed by /speaker-ID/users)
+    - ids: entry ids ("id") or ChromaDB ids ("collection_db_entry_id"), the same identifiers
+           /identify and /promote_to_enrollment accept
+    - request_id: every entry produced by one extraction call
+    """
+    given = [f for f in ("user_id", "ids", "request_id") if getattr(payload, f)]
+    if len(given) != 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide exactly one of 'user_id', 'ids' or 'request_id'. "
+                   f"Received: {given or 'none'}."
+        )
+
     try:
-        service._collection.delete(where={"user_id": payload.user_id})
-        return {"status": "success", "message": f"Deleted user {payload.user_id}"}
+        not_found = []
+
+        if payload.user_id:
+            targets = [item["id"] for item in service.find_entries({"user_id": payload.user_id})]
+            if not targets:
+                not_found = [payload.user_id]
+            description = f"user_id '{payload.user_id}'"
+
+        elif payload.request_id:
+            targets = [item["id"] for item in service.get_entries_by_request_id(payload.request_id)]
+            if not targets:
+                not_found = [payload.request_id]
+            description = f"request_id '{payload.request_id}'"
+
+        else:
+            resolved = service.resolve_entries(payload.ids)
+            targets = [resolved[i]["chroma_id"] for i in dict.fromkeys(payload.ids) if i in resolved]
+            not_found = [i for i in dict.fromkeys(payload.ids) if i not in resolved]
+            description = f"{len(payload.ids)} id(s)"
+
+        deleted = service.delete_entries(targets)
+
+        message = f"Deleted {len(deleted)} entries for {description}."
+        if not_found:
+            message += f" {len(not_found)} not found."
+
+        return DeleteResponse(
+            deleted=deleted,
+            not_found=not_found,
+            # Nothing found is a client-side mistake, not a server failure
+            status="success" if not not_found else "partial",
+            message=message
+        )
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -878,8 +960,10 @@ async def get_extraction_by_request_id(request_id: str):
         )
 
     if not stored_entries:
-        # The job ran but stored nothing (every file failed): answer with the result it produced
-        if job and job["status"] == "complete":
+        # The job ran but stored nothing (every file failed): answer with the result it produced.
+        # If it did store entries and Chroma no longer has them, they were deleted, so report the
+        # request_id as unknown instead of serving a snapshot of data that is gone.
+        if job and job["status"] == "complete" and not job["result"].entries:
             return JSONResponse(status_code=200, content=job["result"].model_dump())
 
         not_found = IamiExtractionResponse(

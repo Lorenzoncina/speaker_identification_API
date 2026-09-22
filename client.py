@@ -69,11 +69,11 @@ if __name__ == "__main__":
         'identify', 'resolve', 'list_users', 'delete_user_embeddings'
     ], help='Task to be performed.')
     
-    parser.add_argument('--userid', required=False, help='User ID required for deleting a user.')
+    parser.add_argument('--userid', required=False, help='Internal speaker label to delete (see list_users).')
     parser.add_argument('--query_id', required=False, help='A specific ChromaDB ID to identify or resolve.')
     parser.add_argument('--session_id', required=False, help='The session ID context for the probe.')
-    parser.add_argument('--entry_ids', required=False, nargs='+', help='One or more entry ids to promote to enrollment.')
-    parser.add_argument('--request_id', required=False, help='The request_id of a previous extraction to retrieve.')
+    parser.add_argument('--entry_ids', required=False, nargs='+', help='One or more entry ids to promote to enrollment, or to delete.')
+    parser.add_argument('--request_id', required=False, help='The request_id of a previous extraction to retrieve, or to delete.')
 
     args = parser.parse_args()
     
@@ -361,12 +361,30 @@ if __name__ == "__main__":
 
         elif args.task == "list_users":
             response = requests.get(f"{BASE_URL}/speaker-ID/users")
-            print("Users:", response.json().get("users", []))
+            rows = response.json().get("users", [])
+            if not rows:
+                print("Nothing stored.")
+            else:
+                print(f"{'data_type':<10} {'media_id':<40} user_id")
+                for row in rows:
+                    print(f"{row.get('data_type', ''):<10} {str(row.get('media_id')):<40} {row.get('user_id')}")
 
         elif args.task == "delete_user_embeddings":
-            if not args.userid: raise ValueError("User ID required")
-            requests.request("DELETE", f"{BASE_URL}/speaker-ID/user/delete", json={"user_id": args.userid})
-            print(f"Deleted {args.userid}")
+            # Any one of these identifies what to remove
+            if args.userid:
+                payload = {"user_id": args.userid}
+            elif args.entry_ids:
+                payload = {"ids": args.entry_ids}
+            elif args.request_id:
+                payload = {"request_id": args.request_id}
+            else:
+                raise ValueError("Provide --userid, --entry_ids or --request_id")
+
+            response = requests.request("DELETE", f"{BASE_URL}/speaker-ID/user/delete", json=payload)
+            if response.status_code != 200:
+                print(f"❌ Error {response.status_code}: {response.text}")
+                response.raise_for_status()
+            print(response.json().get("message"))
 
     except Exception as e:
         print(f"Error: {e}")
