@@ -100,8 +100,8 @@ class IamiExtractionResponse(BaseModel):
 # ===================================================================
 
 class ProbeEntity(BaseModel):
-    id: str
-    collection_db_entry_id: str 
+    id: str                                      # the IAMI entry id: what identification resolves
+    collection_db_entry_id: Optional[str] = None # source attribution; accepted as a fallback id
     collection: Optional[str] = None
     attributes: Optional[List[Any]] = None
     
@@ -435,7 +435,7 @@ def map_attributes_to_iami_format(internal_attributes: Dict, media_id: Optional[
     if "gender" in internal_attributes:
         iami_attributes.append(IamiAttribute(
             type=AttributeType(name="gender", data_type="string"),
-            values=[internal_attributes["gender"]],
+            values=[str(internal_attributes["gender"]).capitalize()],
             confidences=[internal_attributes.get("gender_confidence", 1.0)],
             source=source
         ))
@@ -463,7 +463,7 @@ def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
         enrollment_timestamp=metadata.get("enrollment_timestamp") or datetime.utcnow().isoformat(),
         session_id=metadata.get("session_id") or None,
         case_id=metadata.get("case_id") or None,
-        group_id=metadata.get("user_id")
+        group_id=media_id_from_metadata(metadata)      
     )
 
 
@@ -504,7 +504,7 @@ def _run_extraction(req_model: AudioRequestData, audio_paths: Dict[str, List[str
                 enrollment_timestamp=result_item["enrollment_timestamp"],
                 session_id=req_model.session_id,
                 case_id=req_model.case_id,
-                group_id=assigned_user_id 
+                group_id=result_item["original_filename"]   # the source audio file
             )
             entries_output.append(entry)
 
@@ -663,19 +663,31 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
         return JSONResponse(status_code=500, content={"error": "Service not initialized."})
     
     try:
-        # 1. Find the Chroma ID for the anchor
-        target_chroma_id = None
+        # 1. Find the anchor entity inside the probe subgraph
         anchor_id = payload.probe.anchor_entry_id
-        
-        for entity in payload.probe.entities:
-            if entity.id == anchor_id:
-                target_chroma_id = entity.collection_db_entry_id
-                break
-        
+        anchor_entity = next((e for e in payload.probe.entities if e.id == anchor_id), None)
+
+        if not anchor_entity:
+            return IdentifyResponse(
+                matches=[], timestamp=datetime.utcnow().isoformat(),
+                success=False, message="Anchor entity ID not found in entities list.",
+                case_id=payload.case_id, session_id=payload.session_id, request_id=payload.request_id
+            )
+
+        # The IAMI entry id is the identifier the graph owns, so it is resolved first. The ChromaDB id
+        # is only kept as a fallback for callers that still send it.
+        candidate_ids = [i for i in (anchor_entity.id, anchor_entity.collection_db_entry_id) if i]
+        resolved = service.resolve_entries(candidate_ids)
+        target_chroma_id = next(
+            (resolved[i]["chroma_id"] for i in candidate_ids if i in resolved), None
+        )
+
         if not target_chroma_id:
             return IdentifyResponse(
                 matches=[], timestamp=datetime.utcnow().isoformat(),
-                success=False, message="Anchor entity ID not found in entities list."
+                success=False,
+                message=f"Anchor entity '{anchor_id}' does not match any stored entry.",
+                case_id=payload.case_id, session_id=payload.session_id, request_id=payload.request_id
             )
 
         # 2. Call Service with the probe_only flag
@@ -709,7 +721,7 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
                     enrollment_timestamp=current_time_str,
                     session_id=payload.session_id,
                     case_id=payload.case_id,
-                    group_id=chroma_meta.get("user_id", "unknown")
+                    group_id=media_id_from_metadata(chroma_meta)  
                 )
                 
                 match_type = chroma_meta.get("data_type", "unknown")

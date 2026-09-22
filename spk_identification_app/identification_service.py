@@ -176,11 +176,12 @@ class _Identification_Service:
                 gender_probs = torch.nn.functional.softmax(gender_logits, dim=1).squeeze().tolist()
             
             # Map index to label (0: female, 1: male) and extract highest confidence
+            # Capitalised labels ("Male"/"Female"), as the IAMI clients expect
             if gender_probs[0] > gender_probs[1]:
-                gender = "female"
+                gender = "Female"
                 gender_confidence = round(gender_probs[0], 3)
             else:
-                gender = "male"
+                gender = "Male"
                 gender_confidence = round(gender_probs[1], 3)
 
         except Exception as e:
@@ -323,6 +324,38 @@ class _Identification_Service:
         entries.sort(key=lambda e: e["metadata"].get("enrollment_timestamp", ""))
         return entries
 
+    def resolve_entries(self, ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """
+        Maps the ids a client sent onto the ChromaDB records they refer to.
+
+        Each id may be the IAMI entry_id (the "id" of a response entry) or the ChromaDB id
+        (its "collection_db_entry_id"). entry_id is tried first, since that is the identifier the
+        IAMI graph owns; the ChromaDB id is only a fallback for older callers.
+
+        Returns { given id -> {"chroma_id": ..., "metadata": ...} }, leaving unknown ids out.
+        Resolution costs at most two bulk queries, whatever the number of ids.
+        """
+        resolved = {}
+        if not ids:
+            return resolved
+
+        unique_ids = list(dict.fromkeys(ids))   # de-duplicate, keep the caller's order
+
+        by_entry_id = self._collection.get(where={"entry_id": {"$in": unique_ids}}, include=["metadatas"])
+        for chroma_id, meta in zip(by_entry_id.get("ids") or [], by_entry_id.get("metadatas") or []):
+            meta = meta or {}
+            entry_id = meta.get("entry_id")
+            if entry_id in unique_ids:
+                resolved[entry_id] = {"chroma_id": chroma_id, "metadata": meta}
+
+        missing = [i for i in unique_ids if i not in resolved]
+        if missing:
+            by_chroma_id = self._collection.get(ids=missing, include=["metadatas"])
+            for chroma_id, meta in zip(by_chroma_id.get("ids") or [], by_chroma_id.get("metadatas") or []):
+                resolved[chroma_id] = {"chroma_id": chroma_id, "metadata": meta or {}}
+
+        return resolved
+
     def promote_to_enrollment(self, ids: List[str]) -> Dict[str, List[str]]:
         """
         Promotes existing entries from data_type 'probe' to data_type 'enroll', without reprocessing audio.
@@ -344,19 +377,8 @@ class _Identification_Service:
 
         unique_ids = list(dict.fromkeys(ids))   # de-duplicate, keep the caller's order
 
-        # 1. Resolve the given ids against both identifiers, in two bulk lookups
-        resolved = {}   # { given id -> (chroma_id, metadata) }
-
-        by_entry_id = self._collection.get(where={"entry_id": {"$in": unique_ids}}, include=["metadatas"])
-        for chroma_id, meta in zip(by_entry_id.get("ids") or [], by_entry_id.get("metadatas") or []):
-            meta = meta or {}
-            resolved[meta.get("entry_id")] = (chroma_id, meta)
-
-        missing = [i for i in unique_ids if i not in resolved]
-        if missing:
-            by_chroma_id = self._collection.get(ids=missing, include=["metadatas"])
-            for chroma_id, meta in zip(by_chroma_id.get("ids") or [], by_chroma_id.get("metadatas") or []):
-                resolved[chroma_id] = (chroma_id, meta or {})
+        # 1. Resolve the given ids against both identifiers
+        resolved = self.resolve_entries(unique_ids)
 
         # 2. Collect the records that actually need an update
         updates = {}    # { chroma_id -> new metadata }, keyed so the same record is written only once
@@ -365,7 +387,7 @@ class _Identification_Service:
                 outcome["not_found"].append(given_id)
                 continue
 
-            chroma_id, metadata = resolved[given_id]
+            chroma_id, metadata = resolved[given_id]["chroma_id"], resolved[given_id]["metadata"]
             if metadata.get("data_type") == "enroll":
                 outcome["already_enrolled"].append(given_id)
                 continue
@@ -387,6 +409,8 @@ class _Identification_Service:
         Retrieves embeddings for query_ids and finds closest matches using filtered search.
         
         Parameters:
+        - query_ids: Entry ids to search with. Each one may be the IAMI entry_id (the "id" of a
+                     response entry) or the ChromaDB id, exactly as for promote_to_enrollment.
         - probe_only (bool): If True, restricts search strictly to 'probe' data within the current session_id. (for resolution)
                              If False, searches 'enroll' data AND 'probe' data within the current session_id. (for identification)
         """
@@ -395,7 +419,13 @@ class _Identification_Service:
             
         try:
             # 1. Retrieve the embedding for the query ID
-            record = self._collection.get(ids=query_ids, include=["embeddings"])
+            resolved = self.resolve_entries(query_ids)
+            chroma_ids = [resolved[i]["chroma_id"] for i in dict.fromkeys(query_ids) if i in resolved]
+            if not chroma_ids:
+                print(f"No stored entry matches ids: {query_ids}")
+                return []
+
+            record = self._collection.get(ids=chroma_ids, include=["embeddings"])
             embs_found = record.get('embeddings')
             
             # Safe check for None or Empty 
