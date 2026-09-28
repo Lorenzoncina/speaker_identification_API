@@ -5,6 +5,7 @@ Author: Lorenzo Concina
 Date: 10/12/2025
 """
 import os
+import re
 import uuid
 import json
 import time
@@ -420,6 +421,24 @@ def build_audio_source(media_id: str, duration_seconds: Optional[float]) -> Audi
     return AudioSource(media_id=media_id, time_interval=time_interval)
 
 
+# Age is reported as an IAMI "interval" attribute, whose values are closed "lower-upper" ranges.
+# Bins stored before that was the case are mapped onto one; anything else is not an interval at all.
+LEGACY_AGE_INTERVALS = {"60+": "60-99"}
+AGE_INTERVAL_PATTERN = re.compile(r"^\d+-\d+$")
+
+
+def age_as_interval(value: Any) -> Optional[str]:
+    """
+    Normalises a stored age label to the IAMI interval format "lower-upper".
+
+    Returns None when the value cannot be expressed as an interval, which happens when the estimate
+    failed ("unavailable"). The caller then leaves the attribute out entirely, rather than declaring
+    data_type 'interval' and sending something that is not one.
+    """
+    normalised = LEGACY_AGE_INTERVALS.get(str(value), str(value))
+    return normalised if AGE_INTERVAL_PATTERN.match(normalised) else None
+
+
 def media_id_from_metadata(metadata: Dict) -> Optional[str]:
     """
     Returns the name of the audio file an entry was extracted from, as stored in the Chroma metadata.
@@ -460,10 +479,11 @@ def map_attributes_to_iami_format(internal_attributes: Dict, media_id: Optional[
             confidences=[internal_attributes.get("gender_confidence", 1.0)],
             source=source
         ))
-    if "age" in internal_attributes:
+    age_interval = age_as_interval(internal_attributes.get("age")) if "age" in internal_attributes else None
+    if age_interval:
         iami_attributes.append(IamiAttribute(
-            type=AttributeType(name="age", data_type="string"),
-            values=[internal_attributes["age"]],
+            type=AttributeType(name="age", data_type="interval"),
+            values=[age_interval],
             confidences=[internal_attributes.get("age_confidence", 1.0)],
             source=source
         ))

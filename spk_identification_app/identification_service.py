@@ -67,7 +67,8 @@ class _Identification_Service:
     _language_processor = None
     _gender_model = None
     _age_model = None
-    _age_bins = ["0-19", "20-39", "40-59", "60+"]
+    # Reported as IAMI "interval" attributes, so every bin is a closed "lower-upper" range
+    _age_bins = ["0-19", "20-39", "40-59", "60-99"]
     _gender_processor = None
     _device = None
 
