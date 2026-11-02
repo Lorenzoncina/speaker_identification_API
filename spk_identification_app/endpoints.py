@@ -754,7 +754,7 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
                 )
                 
                 candidate = Entry(
-                    id=generate_entry_id(),
+                    id=chroma_meta.get("entry_id"),
                     collection="voice_recording",
                     attributes=converted_attrs,
                     relationships=[],
