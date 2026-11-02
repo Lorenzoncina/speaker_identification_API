@@ -37,6 +37,15 @@ from chromadb.utils.embedding_functions import EmbeddingFunction
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 
 
+# Every entry this service produces describes an audio recording
+ENTRY_TYPE = "voice_recording"
+
+
+def generate_entry_id() -> str:
+    """Generates an IAMI entry id, in the format <entry-type>-<UUID>."""
+    return f"{ENTRY_TYPE}-{uuid.uuid4()}"
+
+
 class AgeProbe(torch.nn.Module):
     def __init__(self, input_dim: int, num_classes: int, pool_type: str = "mean", dropout: float = 0.2):
         super().__init__()
@@ -254,7 +263,7 @@ class _Identification_Service:
 
                     # Id of the IAMI response object and extraction time: persisted so that a retrieval
                     # by request_id returns entries identical to the ones returned by the original call.
-                    entry_id = str(uuid.uuid4())
+                    entry_id = generate_entry_id()
                     enrollment_timestamp = datetime.utcnow().isoformat()
                     original_filename = (original_filenames or {}).get(wav_path, os.path.basename(wav_path))
 

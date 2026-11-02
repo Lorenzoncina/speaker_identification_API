@@ -25,8 +25,8 @@ from pydantic import BaseModel, Field
 from nemo.collections.asr.models import EncDecSpeakerLabelModel
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from transformers import Wav2Vec2ForSequenceClassification, Wav2Vec2FeatureExtractor
-from identification_service import Identification_Service, AgeProbe #for Docker
-#from .identification_service import Identification_Service, AgeProbe #for local test
+from identification_service import Identification_Service, AgeProbe, generate_entry_id #for Docker
+#from .identification_service import Identification_Service, AgeProbe, generate_entry_id #for local test
 
 # ===================================================================
 # IAMI Attribute Extraction endpoints Models  
@@ -497,7 +497,7 @@ def build_entry_from_metadata(chroma_id: str, metadata: Dict) -> Entry:
     the one returned when the audio was first processed (older records without them get fresh values).
     """
     return Entry(
-        id=metadata.get("entry_id") or str(uuid.uuid4()),
+        id=metadata.get("entry_id") or generate_entry_id(),
         collection="voice_recording",
         attributes=map_attributes_to_iami_format(metadata, media_id=media_id_from_metadata(metadata)),
         collection_db_entry_id=chroma_id,           # The ChromaDB Vector ID
@@ -754,7 +754,7 @@ async def _process_identification_request(payload: IdentifyRequest, probe_only: 
                 )
                 
                 candidate = Entry(
-                    id=str(uuid.uuid4()), 
+                    id=generate_entry_id(),
                     collection="voice_recording",
                     attributes=converted_attrs,
                     relationships=[],
